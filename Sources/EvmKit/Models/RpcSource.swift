@@ -1,7 +1,7 @@
 import Foundation
 
 public enum RpcSource {
-    case http(urls: [URL], auth: String?)
+    case http(urls: [URL], auth: String?, headers: [String: String] = [:])
     case webSocket(url: URL, auth: String?)
 }
 

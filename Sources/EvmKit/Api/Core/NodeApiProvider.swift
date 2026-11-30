@@ -10,7 +10,7 @@ public class NodeApiProvider {
     private let headers: HTTPHeaders
     private var currentRpcId = 0
 
-    public init(networkManager: NetworkManager, urls: [URL], auth: String?) {
+    public init(networkManager: NetworkManager, urls: [URL], auth: String?, headers customHeaders: [String: String] = [:]) {
         self.networkManager = networkManager
         self.urls = urls
 
@@ -18,6 +18,10 @@ public class NodeApiProvider {
 
         if let auth {
             headers.add(.authorization(username: "", password: auth))
+        }
+
+        for (name, value) in customHeaders {
+            headers.add(name: name, value: value)
         }
 
         self.headers = headers

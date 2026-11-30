@@ -322,8 +322,8 @@ extension Kit {
         let reachabilityManager = ReachabilityManager()
 
         switch rpcSource {
-        case let .http(urls, auth):
-            let apiProvider = NodeApiProvider(networkManager: networkManager, urls: urls, auth: auth)
+        case let .http(urls, auth, headers):
+            let apiProvider = NodeApiProvider(networkManager: networkManager, urls: urls, auth: auth, headers: headers)
             syncer = ApiRpcSyncer(rpcApiProvider: apiProvider, reachabilityManager: reachabilityManager, syncInterval: chain.syncInterval)
         case let .webSocket(url, auth):
             let socket = WebSocket(url: url, reachabilityManager: reachabilityManager, auth: auth, logger: logger)
@@ -400,8 +400,8 @@ public extension Kit {
         let rpcApiProvider: IRpcApiProvider
 
         switch rpcSource {
-        case let .http(urls, auth):
-            rpcApiProvider = NodeApiProvider(networkManager: networkManager, urls: urls, auth: auth)
+        case let .http(urls, auth, headers):
+            rpcApiProvider = NodeApiProvider(networkManager: networkManager, urls: urls, auth: auth, headers: headers)
         case .webSocket:
             throw RpcSourceError.websocketNotSupported
         }
@@ -414,8 +414,8 @@ public extension Kit {
         let rpcApiProvider: IRpcApiProvider
 
         switch rpcSource {
-        case let .http(urls, auth):
-            rpcApiProvider = NodeApiProvider(networkManager: networkManager, urls: urls, auth: auth)
+        case let .http(urls, auth, headers):
+            rpcApiProvider = NodeApiProvider(networkManager: networkManager, urls: urls, auth: auth, headers: headers)
         case .webSocket:
             throw RpcSourceError.websocketNotSupported
         }

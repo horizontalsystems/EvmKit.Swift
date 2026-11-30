@@ -62,8 +62,8 @@ public extension Eip1155Provider {
         let rpcApiProvider: IRpcApiProvider
 
         switch rpcSource {
-        case let .http(urls, auth):
-            rpcApiProvider = NodeApiProvider(networkManager: networkManager, urls: urls, auth: auth)
+        case let .http(urls, auth, headers):
+            rpcApiProvider = NodeApiProvider(networkManager: networkManager, urls: urls, auth: auth, headers: headers)
         case .webSocket:
             throw RpcSourceError.websocketNotSupported
         }

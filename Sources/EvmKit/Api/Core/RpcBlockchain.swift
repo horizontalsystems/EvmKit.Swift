@@ -188,21 +188,21 @@ extension RpcBlockchain {
     }
 
     static func estimateGas(networkManager: NetworkManager, rpcSource: RpcSource, from: Address, to: Address?, amount: BigUInt?, gasLimit: Int, gasPrice: GasPrice, data: Data?) async throws -> Int {
-        guard case let .http(urls, auth) = rpcSource else {
+        guard case let .http(urls, auth, headers) = rpcSource else {
             throw Kit.RpcSourceError.websocketNotSupported
         }
 
-        let provider = NodeApiProvider(networkManager: networkManager, urls: urls, auth: auth)
+        let provider = NodeApiProvider(networkManager: networkManager, urls: urls, auth: auth, headers: headers)
         let rpcRequest = EstimateGasJsonRpc(from: from, to: to, amount: amount, gasLimit: gasLimit, gasPrice: gasPrice, data: data)
         return try await provider.fetch(rpc: rpcRequest)
     }
 
     static func call<T>(networkManager: NetworkManager, rpcSource: RpcSource, rpcRequest: JsonRpc<T>) async throws -> T {
-        guard case let .http(urls, auth) = rpcSource else {
+        guard case let .http(urls, auth, headers) = rpcSource else {
             throw Kit.RpcSourceError.websocketNotSupported
         }
 
-        let provider = NodeApiProvider(networkManager: networkManager, urls: urls, auth: auth)
+        let provider = NodeApiProvider(networkManager: networkManager, urls: urls, auth: auth, headers: headers)
         return try await provider.fetch(rpc: rpcRequest)
     }
 }
