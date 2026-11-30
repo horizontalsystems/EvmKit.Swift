@@ -57,7 +57,7 @@ extension RpcWebSocket: IWebSocketDelegate {
         }
     }
 
-    public func didReceive(text: String) {
+    func didReceive(text: String) {
         if let data = text.data(using: .utf8) {
             didReceive(data: data)
         }

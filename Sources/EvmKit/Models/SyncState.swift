@@ -4,11 +4,19 @@ public enum SyncState {
     case notSynced(error: Error)
 
     public var notSynced: Bool {
-        if case .notSynced = self { return true } else { return false }
+        if case .notSynced = self {
+            return true
+        } else {
+            return false
+        }
     }
 
     public var syncing: Bool {
-        if case .syncing = self { return true } else { return false }
+        if case .syncing = self {
+            return true
+        } else {
+            return false
+        }
     }
 
     public var synced: Bool {

@@ -177,7 +177,7 @@ extension DecorationManager {
 }
 
 extension DecorationManager {
-    public enum RpcTransactionError: Error {
+    enum RpcTransactionError: Error {
         case noTimestamp
     }
 }

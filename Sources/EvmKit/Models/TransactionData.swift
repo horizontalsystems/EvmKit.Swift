@@ -13,8 +13,4 @@ public struct TransactionData {
     }
 }
 
-extension TransactionData: Equatable {
-    public static func == (lhs: TransactionData, rhs: TransactionData) -> Bool {
-        lhs.to == rhs.to && lhs.value == rhs.value && lhs.input == rhs.input
-    }
-}
+extension TransactionData: Equatable {}

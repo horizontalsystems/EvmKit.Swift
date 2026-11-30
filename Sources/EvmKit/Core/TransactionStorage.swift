@@ -16,15 +16,33 @@ public class TransactionStorage {
         var migrator = DatabaseMigrator()
 
         migrator.registerMigration("Remove old tables") { db in
-            if try db.tableExists("transactions") { try db.drop(table: "transactions") }
-            if try db.tableExists("internal_transactions") { try db.drop(table: "internal_transactions") }
-            if try db.tableExists("transaction_receipts") { try db.drop(table: "transaction_receipts") }
-            if try db.tableExists("transaction_logs") { try db.drop(table: "transaction_logs") }
-            if try db.tableExists("not_synced_internal_transactions") { try db.drop(table: "not_synced_internal_transactions") }
-            if try db.tableExists("not_synced_transactions") { try db.drop(table: "not_synced_transactions") }
-            if try db.tableExists("transaction_syncer_states") { try db.drop(table: "transaction_syncer_states") }
-            if try db.tableExists("dropped_transactions") { try db.drop(table: "dropped_transactions") }
-            if try db.tableExists("transaction_tags") { try db.drop(table: "transaction_tags") }
+            if try db.tableExists("transactions") {
+                try db.drop(table: "transactions")
+            }
+            if try db.tableExists("internal_transactions") {
+                try db.drop(table: "internal_transactions")
+            }
+            if try db.tableExists("transaction_receipts") {
+                try db.drop(table: "transaction_receipts")
+            }
+            if try db.tableExists("transaction_logs") {
+                try db.drop(table: "transaction_logs")
+            }
+            if try db.tableExists("not_synced_internal_transactions") {
+                try db.drop(table: "not_synced_internal_transactions")
+            }
+            if try db.tableExists("not_synced_transactions") {
+                try db.drop(table: "not_synced_transactions")
+            }
+            if try db.tableExists("transaction_syncer_states") {
+                try db.drop(table: "transaction_syncer_states")
+            }
+            if try db.tableExists("dropped_transactions") {
+                try db.drop(table: "dropped_transactions")
+            }
+            if try db.tableExists("transaction_tags") {
+                try db.drop(table: "transaction_tags")
+            }
         }
 
         migrator.registerMigration("Create Transaction") { db in

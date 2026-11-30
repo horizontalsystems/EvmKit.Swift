@@ -85,10 +85,6 @@ extension Address: Hashable {
     public func hash(into hasher: inout Hasher) {
         hasher.combine(raw)
     }
-
-    public static func == (lhs: Address, rhs: Address) -> Bool {
-        lhs.raw == rhs.raw
-    }
 }
 
 extension Address: DatabaseValueConvertible {

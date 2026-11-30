@@ -19,7 +19,7 @@ class EthSigner {
         return Crypto.sha3(prefixData + message)
     }
 
-    public func sign(message: Data, isLegacy: Bool = false) throws -> Data {
+    func sign(message: Data, isLegacy: Bool = false) throws -> Data {
         try Crypto.ellipticSign(isLegacy ? message : prefixed(message: message), privateKey: privateKey)
     }
 

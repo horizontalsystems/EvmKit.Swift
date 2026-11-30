@@ -136,12 +136,9 @@ class SendController: UIViewController {
         guard let addressHex = addressTextField.text?.trimmingCharacters(in: .whitespaces),
               let valueText = amountTextField.text,
               let value = Decimal(string: valueText),
-              !value.isZero
+              !value.isZero,
+              let address = try? Address(hex: addressHex)
         else {
-            return
-        }
-
-        guard let address = try? Address(hex: addressHex) else {
             return
         }
 

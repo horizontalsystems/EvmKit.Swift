@@ -121,7 +121,7 @@ extension EtherscanTransactionProvider: ITransactionProvider {
         return array.compactMap { try? ProviderTokenTransaction(JSON: $0) }
     }
 
-    public func eip721Transactions(startBlock: Int) async throws -> [ProviderEip721Transaction] {
+    func eip721Transactions(startBlock: Int) async throws -> [ProviderEip721Transaction] {
         let params: [String: Any] = [
             "module": "account",
             "action": "tokennfttx",
@@ -134,7 +134,7 @@ extension EtherscanTransactionProvider: ITransactionProvider {
         return array.compactMap { try? ProviderEip721Transaction(JSON: $0) }
     }
 
-    public func eip1155Transactions(startBlock: Int) async throws -> [ProviderEip1155Transaction] {
+    func eip1155Transactions(startBlock: Int) async throws -> [ProviderEip1155Transaction] {
         let params: [String: Any] = [
             "module": "account",
             "action": "token1155tx",
@@ -149,7 +149,7 @@ extension EtherscanTransactionProvider: ITransactionProvider {
 }
 
 extension EtherscanTransactionProvider {
-    public enum RequestError: Error {
+    enum RequestError: Error {
         case invalidResponse
         case invalidStatus
         case responseError(message: String?, result: String?)

@@ -120,12 +120,10 @@ enum RLP {
 
         if length == 1 {
             return Int(b[0])
+        } else if let len = to_integer(b.subdata(in: 0 ..< (length - 1))) {
+            return Int(b[length - 1]) + len * 256
         } else {
-            if let len = to_integer(b.subdata(in: 0 ..< (length - 1))) {
-                return Int(b[length - 1]) + len * 256
-            } else {
-                return nil
-            }
+            return nil
         }
     }
 

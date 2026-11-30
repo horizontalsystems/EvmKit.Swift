@@ -9,7 +9,7 @@ class EthereumDecorator {
 }
 
 extension EthereumDecorator: ITransactionDecorator {
-    public func decoration(from: Address?, to: Address?, value: BigUInt?, contractMethod: ContractMethod?, internalTransactions _: [InternalTransaction], eventInstances _: [ContractEventInstance]) -> TransactionDecoration? {
+    func decoration(from: Address?, to: Address?, value: BigUInt?, contractMethod: ContractMethod?, internalTransactions _: [InternalTransaction], eventInstances _: [ContractEventInstance]) -> TransactionDecoration? {
         guard let from, let value else {
             return nil
         }

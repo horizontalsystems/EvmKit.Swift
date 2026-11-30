@@ -38,7 +38,7 @@ protocol IRpcWebSocket: AnyObject {
     func start()
     func stop()
 
-    func send<T>(rpc: JsonRpc<T>, rpcId: Int) throws
+    func send(rpc: JsonRpc<some Any>, rpcId: Int) throws
 }
 
 protocol IRpcWebSocketDelegate: AnyObject {

@@ -51,7 +51,7 @@ public extension TransactionBuilder {
 
         switch rawTransaction.gasPrice {
         case let .legacy(legacyGasPrice):
-            let encoded = RLP.encode([
+            return RLP.encode([
                 rawTransaction.nonce,
                 legacyGasPrice,
                 rawTransaction.gasLimit,
@@ -59,8 +59,6 @@ public extension TransactionBuilder {
                 rawTransaction.value,
                 rawTransaction.data,
             ] + signatureArray)
-
-            return encoded
         case let .eip1559(maxFeePerGas, maxPriorityFeePerGas):
             let encodedTransaction = RLP.encode([
                 chainId,
