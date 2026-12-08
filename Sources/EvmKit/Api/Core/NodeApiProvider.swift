@@ -4,87 +4,50 @@ import Foundation
 import HsToolKit
 
 public class NodeApiProvider {
-    private let networkManager: NetworkManager
-    private let urls: [URL]
+    private let nodes: [RpcNode]
+    private let executor: RpcFailoverExecutor
 
-    private let headers: HTTPHeaders
+    private let rpcIdQueue = DispatchQueue(label: "io.horizontalsystems.evm_kit.node_api_provider", qos: .userInitiated)
     private var currentRpcId = 0
 
-    public init(networkManager: NetworkManager, urls: [URL], auth: String?, headers customHeaders: [String: String] = [:]) {
-        self.networkManager = networkManager
-        self.urls = urls
-
-        var headers = HTTPHeaders()
-
-        if let auth {
-            headers.add(.authorization(username: "", password: auth))
-        }
-
-        for (name, value) in customHeaders {
-            headers.add(name: name, value: value)
-        }
-
-        self.headers = headers
+    public init(networkManager: NetworkManager, nodes: [RpcNode]) {
+        self.nodes = nodes
+        executor = RpcFailoverExecutor(nodes: nodes, transport: NetworkTransport(networkManager: networkManager))
     }
 
-    private func rpcResult<T>(rpc: JsonRpc<T>, urlIndex: Int = 0, attempt: Int = 0, parameters: [String: Any]) async throws -> T {
-        guard urls.count > urlIndex else {
-            throw RequestError.invalidProviderIndex
-        }
+    public convenience init(networkManager: NetworkManager, urls: [URL], auth: String?, headers customHeaders: [String: String] = [:]) {
+        self.init(networkManager: networkManager, nodes: RpcNode.nodes(urls: urls, auth: auth, headers: customHeaders))
+    }
 
-        do {
-            let json = try await networkManager.fetchJson(
-                url: urls[urlIndex],
-                method: .post,
-                parameters: parameters,
-                encoding: JSONEncoding.default,
-                headers: headers,
-                interceptor: self,
-                responseCacherBehavior: .doNotCache
-            )
-
-            guard let rpcResponse = JsonRpcResponse.response(jsonObject: json) else {
-                throw RequestError.invalidResponse(jsonObject: json)
-            }
-
-            return try rpc.parse(response: rpcResponse)
-        } catch {
-            let nextIndex = (urlIndex + 1) % urls.count
-
-            if attempt < urls.count * 2 {
-                return try await rpcResult(rpc: rpc, urlIndex: nextIndex, attempt: attempt + 1, parameters: parameters)
-            } else {
-                throw error
-            }
+    private func nextRpcId() -> Int {
+        rpcIdQueue.sync {
+            currentRpcId += 1
+            return currentRpcId
         }
     }
 }
 
-extension NodeApiProvider: RequestInterceptor {
-    public func retry(_: Request, for _: Session, dueTo error: Error, completion: @escaping (RetryResult) -> Void) {
-        if case let JsonRpcResponse.ResponseError.rpcError(rpcError) = error, rpcError.code == -32005 {
-            var backoffSeconds = 1.0
-
-            if let errorData = rpcError.data as? [String: Any], let timeInterval = errorData["backoff_seconds"] as? TimeInterval {
-                backoffSeconds = timeInterval
-            }
-
-            completion(.retryWithDelay(backoffSeconds))
-        } else {
-            completion(.doNotRetry)
+extension NodeApiProvider {
+    static func instance(
+        networkManager: NetworkManager,
+        rpcSource: RpcSource,
+        websocketError: Error = Kit.RpcSourceError.websocketNotSupported
+    ) throws -> NodeApiProvider {
+        guard let nodes = rpcSource.nodes else {
+            throw websocketError
         }
+
+        return NodeApiProvider(networkManager: networkManager, nodes: nodes)
     }
 }
 
 extension NodeApiProvider: IRpcApiProvider {
     public var source: String {
-        urls.compactMap(\.host).joined(separator: ", ")
+        nodes.compactMap(\.url.host).joined(separator: ", ")
     }
 
     public func fetch<T>(rpc: JsonRpc<T>) async throws -> T {
-        currentRpcId += 1
-
-        return try await rpcResult(rpc: rpc, parameters: rpc.parameters(id: currentRpcId))
+        try await executor.execute(rpc: rpc, parameters: rpc.parameters(id: nextRpcId()))
     }
 }
 
@@ -92,5 +55,34 @@ public extension NodeApiProvider {
     enum RequestError: Error {
         case invalidProviderIndex
         case invalidResponse(jsonObject: Any)
+    }
+}
+
+extension NodeApiProvider {
+    private struct NetworkTransport: IRpcTransport {
+        let networkManager: NetworkManager
+
+        func send(node: RpcNode, parameters: [String: Any], timeout: TimeInterval?) async throws -> Any {
+            var headers = HTTPHeaders()
+
+            if let auth = node.auth {
+                headers.add(.authorization(username: "", password: auth))
+            }
+
+            for (name, value) in node.headers {
+                headers.add(name: name, value: value)
+            }
+
+            return try await networkManager.fetchJson(
+                url: node.url,
+                method: .post,
+                parameters: parameters,
+                encoding: JSONEncoding.default,
+                headers: headers,
+                interceptor: nil,
+                responseCacherBehavior: .doNotCache,
+                timeout: timeout
+            )
+        }
     }
 }

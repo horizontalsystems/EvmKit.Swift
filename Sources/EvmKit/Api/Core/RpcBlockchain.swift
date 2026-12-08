@@ -4,8 +4,6 @@ import HsExtensions
 import HsToolKit
 
 class RpcBlockchain {
-    private var tasks = Set<AnyTask>()
-
     weak var delegate: IBlockchainDelegate?
 
     private let address: Address
@@ -14,15 +12,18 @@ class RpcBlockchain {
     private let transactionBuilder: TransactionBuilder
     private var logger: Logger?
 
-    private(set) var syncState: SyncState = .notSynced(error: Kit.SyncError.notStarted) {
-        didSet {
-            if syncState != oldValue {
-                delegate?.onUpdate(syncState: syncState)
-            }
-        }
-    }
+    // Guards every mutable property below. Never held across an `await` or while calling the delegate.
+    private let queue = DispatchQueue(label: "io.horizontalsystems.evm_kit.rpc_blockchain", qos: .userInitiated)
+    private var tasks = Set<AnyTask>()
+    private var _syncState: SyncState = .notSynced(error: Kit.SyncError.notStarted)
+    private var lastBlockHeightHighWater: Int?
+    private var accountSyncGeneration = 0
+    private var accountSyncInFlight = false
+    private var accountSyncTask: AnyTask?
 
-    private var synced = false
+    var syncState: SyncState {
+        queue.sync { _syncState }
+    }
 
     init(address: Address, storage: IApiStorage, syncer: IRpcSyncer, transactionBuilder: TransactionBuilder, logger: Logger? = nil) {
         self.address = address
@@ -32,21 +33,154 @@ class RpcBlockchain {
         self.logger = logger
     }
 
+    private func set(syncState: SyncState) {
+        let changed: Bool = queue.sync {
+            guard _syncState != syncState else {
+                return false
+            }
+
+            _syncState = syncState
+            return true
+        }
+
+        if changed {
+            delegate?.onUpdate(syncState: syncState)
+        }
+    }
+
     private func syncLastBlockHeight() {
-        Task { [weak self, syncer] in
+        let task = Task { [weak self, syncer] in
             let lastBlockHeight = try await syncer.fetch(rpc: BlockNumberJsonRpc())
             self?.onUpdate(lastBlockHeight: lastBlockHeight)
-        }.store(in: &tasks)
+        }
+
+        queue.sync {
+            _ = task.store(in: &tasks)
+        }
     }
 
     private func onUpdate(lastBlockHeight: Int) {
-        storage.save(lastBlockHeight: lastBlockHeight)
-        delegate?.onUpdate(lastBlockHeight: lastBlockHeight)
+        // Overlapping requests can finish out of order; a lower height must not replace a newer one.
+        let accepted: Bool = queue.sync {
+            if let highWater = lastBlockHeightHighWater, lastBlockHeight < highWater {
+                return false
+            }
+
+            lastBlockHeightHighWater = lastBlockHeight
+            storage.save(lastBlockHeight: lastBlockHeight)
+            return true
+        }
+
+        if accepted {
+            delegate?.onUpdate(lastBlockHeight: lastBlockHeight)
+        }
     }
 
     func onUpdate(accountState: AccountState) {
         storage.save(accountState: accountState)
         delegate?.onUpdate(accountState: accountState)
+    }
+
+    /// Starts an account sync that supersedes any running one, or, with `onlyIfNotSynced`, starts one only when
+    /// the state is `.notSynced` and none is running. Returns without starting when the condition is not met.
+    private func startAccountSync(onlyIfNotSynced: Bool) {
+        let start: (generation: Int, superseded: AnyTask?)? = queue.sync {
+            if onlyIfNotSynced {
+                guard case .notSynced = _syncState, !accountSyncInFlight else {
+                    return nil
+                }
+            }
+
+            accountSyncGeneration += 1
+            accountSyncInFlight = true
+            let superseded = accountSyncTask
+            accountSyncTask = nil
+            return (generation: accountSyncGeneration, superseded: superseded)
+        }
+
+        guard let start else {
+            return
+        }
+
+        start.superseded?.cancel()
+
+        let generation = start.generation
+
+        let task = Task { [weak self, syncer, address] in
+            let result: Result<AccountState, Error>
+
+            do {
+                async let balance = try syncer.fetch(rpc: GetBalanceJsonRpc(address: address, defaultBlockParameter: .latest))
+                async let nonce = try syncer.fetch(rpc: GetTransactionCountJsonRpc(address: address, defaultBlockParameter: .latest))
+
+                result = try await .success(AccountState(balance: balance, nonce: nonce))
+            } catch {
+                result = .failure(error)
+            }
+
+            self?.finishAccountSync(generation: generation, result: result)
+        }
+
+        queue.sync {
+            // The task may already have finished, or been superseded, before it is stored here.
+            if generation == accountSyncGeneration {
+                accountSyncTask = AnyTask(task)
+            } else {
+                task.cancel()
+            }
+        }
+    }
+
+    private func finishAccountSync(generation: Int, result: Result<AccountState, Error>) {
+        let newSyncState: SyncState
+        var accountState: AccountState?
+
+        switch result {
+        case let .success(state):
+            accountState = state
+            newSyncState = .synced
+        case let .failure(error):
+            if let webSocketError = error as? WebSocketStateError {
+                switch webSocketError {
+                case .connecting:
+                    newSyncState = .syncing(progress: nil)
+                case .couldNotConnect:
+                    newSyncState = .notSynced(error: webSocketError)
+                }
+            } else {
+                newSyncState = .notSynced(error: error)
+            }
+        }
+
+        // A superseded sync (after `refresh()`, a newer sync or a `.notReady` reset) must not apply its result.
+        let syncStateChanged: Bool? = queue.sync {
+            guard generation == accountSyncGeneration else {
+                return nil
+            }
+
+            accountSyncInFlight = false
+            accountSyncTask = nil
+
+            if let accountState {
+                storage.save(accountState: accountState)
+            }
+
+            let changed = _syncState != newSyncState
+            _syncState = newSyncState
+            return changed
+        }
+
+        guard let syncStateChanged else {
+            return
+        }
+
+        if let accountState {
+            delegate?.onUpdate(accountState: accountState)
+        }
+
+        if syncStateChanged {
+            delegate?.onUpdate(syncState: newSyncState)
+        }
     }
 }
 
@@ -54,20 +188,33 @@ extension RpcBlockchain: IRpcSyncerDelegate {
     func didUpdate(state: SyncerState) {
         switch state {
         case .preparing:
-            syncState = .syncing(progress: nil)
+            set(syncState: .syncing(progress: nil))
         case .ready:
-            syncState = .syncing(progress: nil)
+            set(syncState: .syncing(progress: nil))
             syncAccountState()
             syncLastBlockHeight()
         case let .notReady(error):
-            tasks = Set()
-            syncState = .notSynced(error: error)
+            let cancelled: (tasks: Set<AnyTask>, accountSyncTask: AnyTask?) = queue.sync {
+                let cancelled = (tasks: tasks, accountSyncTask: accountSyncTask)
+                tasks = Set()
+                accountSyncTask = nil
+                accountSyncInFlight = false
+                accountSyncGeneration += 1
+                return cancelled
+            }
+
+            cancelled.tasks.forEach { $0.cancel() }
+            cancelled.accountSyncTask?.cancel()
+
+            set(syncState: .notSynced(error: error))
         }
     }
 
     func didUpdate(lastBlockHeight: Int) {
         onUpdate(lastBlockHeight: lastBlockHeight)
-        // report to whom???
+
+        // A node has answered again; recover from a failed account sync without waiting for a manual refresh.
+        startAccountSync(onlyIfNotSynced: true)
     }
 }
 
@@ -77,7 +224,7 @@ extension RpcBlockchain: IBlockchain, INonceProvider {
     }
 
     func start() {
-        syncState = .syncing(progress: nil)
+        set(syncState: .syncing(progress: nil))
         syncer.start()
     }
 
@@ -98,27 +245,7 @@ extension RpcBlockchain: IBlockchain, INonceProvider {
     }
 
     func syncAccountState() {
-        Task { [weak self, syncer, address] in
-            do {
-                async let balance = try syncer.fetch(rpc: GetBalanceJsonRpc(address: address, defaultBlockParameter: .latest))
-                async let nonce = try syncer.fetch(rpc: GetTransactionCountJsonRpc(address: address, defaultBlockParameter: .latest))
-
-                let accountState = try await AccountState(balance: balance, nonce: nonce)
-                self?.onUpdate(accountState: accountState)
-                self?.syncState = .synced
-            } catch {
-                if let webSocketError = error as? WebSocketStateError {
-                    switch webSocketError {
-                    case .connecting:
-                        self?.syncState = .syncing(progress: nil)
-                    case .couldNotConnect:
-                        self?.syncState = .notSynced(error: webSocketError)
-                    }
-                } else {
-                    self?.syncState = .notSynced(error: error)
-                }
-            }
-        }.store(in: &tasks)
+        startAccountSync(onlyIfNotSynced: false)
     }
 
     var lastBlockHeight: Int? {
@@ -188,21 +315,13 @@ extension RpcBlockchain {
     }
 
     static func estimateGas(networkManager: NetworkManager, rpcSource: RpcSource, from: Address, to: Address?, amount: BigUInt?, gasLimit: Int, gasPrice: GasPrice, data: Data?) async throws -> Int {
-        guard case let .http(urls, auth, headers) = rpcSource else {
-            throw Kit.RpcSourceError.websocketNotSupported
-        }
-
-        let provider = NodeApiProvider(networkManager: networkManager, urls: urls, auth: auth, headers: headers)
+        let provider = try NodeApiProvider.instance(networkManager: networkManager, rpcSource: rpcSource)
         let rpcRequest = EstimateGasJsonRpc(from: from, to: to, amount: amount, gasLimit: gasLimit, gasPrice: gasPrice, data: data)
         return try await provider.fetch(rpc: rpcRequest)
     }
 
     static func call<T>(networkManager: NetworkManager, rpcSource: RpcSource, rpcRequest: JsonRpc<T>) async throws -> T {
-        guard case let .http(urls, auth, headers) = rpcSource else {
-            throw Kit.RpcSourceError.websocketNotSupported
-        }
-
-        let provider = NodeApiProvider(networkManager: networkManager, urls: urls, auth: auth, headers: headers)
+        let provider = try NodeApiProvider.instance(networkManager: networkManager, rpcSource: rpcSource)
         return try await provider.fetch(rpc: rpcRequest)
     }
 }

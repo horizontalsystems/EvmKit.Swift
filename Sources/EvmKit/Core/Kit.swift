@@ -322,8 +322,8 @@ extension Kit {
         let reachabilityManager = ReachabilityManager()
 
         switch rpcSource {
-        case let .http(urls, auth, headers):
-            let apiProvider = NodeApiProvider(networkManager: networkManager, urls: urls, auth: auth, headers: headers)
+        case let .httpPool(nodes):
+            let apiProvider = NodeApiProvider(networkManager: networkManager, nodes: nodes)
             syncer = ApiRpcSyncer(rpcApiProvider: apiProvider, reachabilityManager: reachabilityManager, syncInterval: chain.syncInterval)
         case let .webSocket(url, auth):
             let socket = WebSocket(url: url, reachabilityManager: reachabilityManager, auth: auth, logger: logger)
@@ -397,28 +397,14 @@ public extension Kit {
     }
 
     static func call(networkManager: NetworkManager, rpcSource: RpcSource, contractAddress: Address, data: Data, defaultBlockParameter: DefaultBlockParameter = .latest) async throws -> Data {
-        let rpcApiProvider: IRpcApiProvider
-
-        switch rpcSource {
-        case let .http(urls, auth, headers):
-            rpcApiProvider = NodeApiProvider(networkManager: networkManager, urls: urls, auth: auth, headers: headers)
-        case .webSocket:
-            throw RpcSourceError.websocketNotSupported
-        }
+        let rpcApiProvider = try NodeApiProvider.instance(networkManager: networkManager, rpcSource: rpcSource)
 
         let rpc = RpcBlockchain.callRpc(contractAddress: contractAddress, data: data, defaultBlockParameter: defaultBlockParameter)
         return try await rpcApiProvider.fetch(rpc: rpc)
     }
 
     static func getTransactionReceipt(networkManager: NetworkManager, rpcSource: RpcSource, hash: Data) async throws -> RpcTransactionReceipt {
-        let rpcApiProvider: IRpcApiProvider
-
-        switch rpcSource {
-        case let .http(urls, auth, headers):
-            rpcApiProvider = NodeApiProvider(networkManager: networkManager, urls: urls, auth: auth, headers: headers)
-        case .webSocket:
-            throw RpcSourceError.websocketNotSupported
-        }
+        let rpcApiProvider = try NodeApiProvider.instance(networkManager: networkManager, rpcSource: rpcSource)
 
         let rpc = RpcBlockchain.getTransactionReceiptRpc(hash: hash)
         return try await rpcApiProvider.fetch(rpc: rpc)

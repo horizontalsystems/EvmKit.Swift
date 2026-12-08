@@ -59,14 +59,7 @@ public extension Eip1155Provider {
     static func instance(rpcSource: RpcSource, minLogLevel: Logger.Level = .error) throws -> Eip1155Provider {
         let logger = Logger(minLogLevel: minLogLevel)
         let networkManager = NetworkManager(logger: logger)
-        let rpcApiProvider: IRpcApiProvider
-
-        switch rpcSource {
-        case let .http(urls, auth, headers):
-            rpcApiProvider = NodeApiProvider(networkManager: networkManager, urls: urls, auth: auth, headers: headers)
-        case .webSocket:
-            throw RpcSourceError.websocketNotSupported
-        }
+        let rpcApiProvider = try NodeApiProvider.instance(networkManager: networkManager, rpcSource: rpcSource, websocketError: RpcSourceError.websocketNotSupported)
 
         return Eip1155Provider(rpcApiProvider: rpcApiProvider)
     }

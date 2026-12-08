@@ -18,6 +18,12 @@ open class JsonRpc<T> {
         ]
     }
 
+    /// Whether the request may be sent to another node after an ambiguous failure,
+    /// when it is not known if the first node has processed it.
+    open var isSafeToResend: Bool {
+        true
+    }
+
     open func parse(result _: Any) throws -> T {
         fatalError("This method should be overridden")
     }

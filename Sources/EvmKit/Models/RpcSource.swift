@@ -1,13 +1,30 @@
 import Foundation
 
-public enum RpcSource {
-    case http(urls: [URL], auth: String?, headers: [String: String] = [:])
+public enum RpcSource: Sendable {
     case webSocket(url: URL, auth: String?)
+    case httpPool(nodes: [RpcNode])
 }
 
 public extension RpcSource {
+    /// The HTTP nodes of the source, or nil for a WebSocket source.
+    var nodes: [RpcNode]? {
+        switch self {
+        case let .httpPool(nodes):
+            return nodes
+        case .webSocket:
+            return nil
+        }
+    }
+}
+
+public extension RpcSource {
+    /// An HTTP pool with one node per URL, all sharing the same auth and headers.
+    static func pool(urls: [URL], auth: String? = nil, headers: [String: String] = [:]) -> RpcSource {
+        .httpPool(nodes: RpcNode.nodes(urls: urls, auth: auth, headers: headers))
+    }
+
     private static func infuraHttp(subdomain: String, projectId: String, projectSecret: String? = nil) -> RpcSource {
-        .http(urls: [URL(string: "https://\(subdomain).infura.io/v3/\(projectId)")!], auth: projectSecret)
+        pool(urls: [URL(string: "https://\(subdomain).infura.io/v3/\(projectId)")!], auth: projectSecret)
     }
 
     private static func infuraWebsocket(subdomain: String, projectId: String, projectSecret: String? = nil) -> RpcSource {
@@ -59,17 +76,17 @@ public extension RpcSource {
     }
 
     static func bscRpcHttp() -> RpcSource {
-        .http(urls: [URL(string: "https://bscrpc.com")!], auth: nil)
+        pool(urls: [URL(string: "https://bscrpc.com")!])
     }
 
     static func binanceSmartChainHttp() -> RpcSource {
-        .http(urls: [
+        pool(urls: [
             URL(string: "https://bsc-dataseed.binance.org")!,
             URL(string: "https://bsc-dataseed1.binance.org")!,
             URL(string: "https://bsc-dataseed2.binance.org")!,
             URL(string: "https://bsc-dataseed3.binance.org")!,
             URL(string: "https://bsc-dataseed4.binance.org")!,
-        ], auth: nil)
+        ])
     }
 
     static func binanceSmartChainWebSocket() -> RpcSource {
@@ -77,38 +94,38 @@ public extension RpcSource {
     }
 
     static func bscTestNet() -> RpcSource {
-        .http(urls: [URL(string: "https://data-seed-prebsc-1-s1.binance.org:8545")!], auth: nil)
+        pool(urls: [URL(string: "https://data-seed-prebsc-1-s1.binance.org:8545")!])
     }
 
     static func polygonRpcHttp() -> RpcSource {
-        .http(urls: [URL(string: "https://polygon-rpc.com")!, URL(string: "https://polygon.drpc.org")!], auth: nil)
+        pool(urls: [URL(string: "https://polygon-rpc.com")!, URL(string: "https://polygon.drpc.org")!])
     }
 
     static func avaxNetworkHttp() -> RpcSource {
-        .http(urls: [URL(string: "https://api.avax.network/ext/bc/C/rpc")!], auth: nil)
+        pool(urls: [URL(string: "https://api.avax.network/ext/bc/C/rpc")!])
     }
 
     static func optimismRpcHttp() -> RpcSource {
-        .http(urls: [URL(string: "https://mainnet.optimism.io")!], auth: nil)
+        pool(urls: [URL(string: "https://mainnet.optimism.io")!])
     }
 
     static func arbitrumOneRpcHttp() -> RpcSource {
-        .http(urls: [URL(string: "https://arb1.arbitrum.io/rpc")!], auth: nil)
+        pool(urls: [URL(string: "https://arb1.arbitrum.io/rpc")!])
     }
 
     static func gnosisRpcHttp() -> RpcSource {
-        .http(urls: [URL(string: "https://rpc.gnosischain.com")!], auth: nil)
+        pool(urls: [URL(string: "https://rpc.gnosischain.com")!])
     }
 
     static func fantomRpcHttp() -> RpcSource {
-        .http(urls: [URL(string: "https://rpc.fantom.network")!], auth: nil)
+        pool(urls: [URL(string: "https://rpc.fantom.network")!])
     }
 
     static func baseRpcHttp() -> RpcSource {
-        .http(urls: [URL(string: "https://mainnet.base.org")!], auth: nil)
+        pool(urls: [URL(string: "https://mainnet.base.org")!])
     }
 
     static func zkSyncRpcHttp() -> RpcSource {
-        .http(urls: [URL(string: "https://mainnet.era.zksync.io")!], auth: nil)
+        pool(urls: [URL(string: "https://mainnet.era.zksync.io")!])
     }
 }
