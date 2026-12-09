@@ -371,6 +371,96 @@ final class RpcFailoverExecutorTests: XCTestCase {
         XCTAssertEqual(transport.calls.count, 1)
     }
 
+    func testSingleNodeIsTriedOnceOnRateLimit() async {
+        let transport = FakeTransport([
+            node1.url: [.success(Self.error(code: 429, message: "Too Many Requests"))],
+        ])
+
+        do {
+            _ = try await executor(nodes: [node1], transport: transport).execute(rpc: blockNumberRpc(), parameters: [:])
+            XCTFail("Expected an error")
+        } catch {
+            XCTAssertEqual(RpcErrorClassifier.classify(error), .nodeFault(.rateLimited))
+        }
+
+        XCTAssertEqual(transport.calls.count, 1)
+        XCTAssertEqual(health.ordered([node1, node2]), [node2, node1])
+    }
+
+    func testSingleNodeIsTriedThreeTimesOnRateLimitedBroadcast() async {
+        let transport = FakeTransport([
+            node1.url: [.success(Self.error(code: 429, message: "Too Many Requests"))],
+        ])
+
+        do {
+            _ = try await executor(nodes: [node1], transport: transport).execute(rpc: SendRawTransactionJsonRpc(signedTransaction: Data([1])), parameters: [:])
+            XCTFail("Expected an error")
+        } catch {
+            XCTAssertEqual(RpcErrorClassifier.classify(error, isSafeToResend: false), .nodeFault(.rateLimited))
+        }
+
+        XCTAssertEqual(transport.calls.count, RpcFailoverExecutor.singleNodeAttempts)
+    }
+
+    func testSingleNodeIsTriedThreeTimesOnNotDeliveredFault() async {
+        let transport = FakeTransport([
+            node1.url: [.failure(URLError(.cannotConnectToHost))],
+        ])
+
+        do {
+            _ = try await executor(nodes: [node1], transport: transport).execute(rpc: blockNumberRpc(), parameters: [:])
+            XCTFail("Expected an error")
+        } catch {
+            XCTAssertEqual((error as? URLError)?.code, .cannotConnectToHost)
+        }
+
+        XCTAssertEqual(transport.calls.count, 3)
+    }
+
+    func testSingleNodeIsTriedThreeTimesOnAmbiguousFault() async {
+        let transport = FakeTransport([
+            node1.url: [.success(Self.error(code: -32603, message: "internal error"))],
+        ])
+
+        do {
+            _ = try await executor(nodes: [node1], transport: transport).execute(rpc: blockNumberRpc(), parameters: [:])
+            XCTFail("Expected an error")
+        } catch {
+            XCTAssertEqual(RpcErrorClassifier.classify(error), .nodeFault(.ambiguous))
+        }
+
+        XCTAssertEqual(transport.calls.count, 3)
+    }
+
+    func testRateLimitedNodeInPoolMovesToNextNode() async throws {
+        let transport = FakeTransport([
+            node1.url: [.success(Self.error(code: 429, message: "Too Many Requests"))],
+            node2.url: [.success(Self.result("0x10"))],
+        ])
+
+        let value = try await executor(nodes: [node1, node2], transport: transport).execute(rpc: blockNumberRpc(), parameters: [:])
+
+        XCTAssertEqual(value, 16)
+        XCTAssertEqual(transport.calls.map(\.node.url), [node1.url, node2.url])
+        XCTAssertEqual(health.ordered([node1, node2]), [node2, node1])
+    }
+
+    func testRateLimitedPoolTriesEachNodeOnce() async {
+        let transport = FakeTransport([
+            node1.url: [.success(Self.error(code: 429, message: "Too Many Requests"))],
+            node2.url: [.success(Self.error(code: 429, message: "Too Many Requests"))],
+        ])
+
+        do {
+            _ = try await executor(nodes: [node1, node2], transport: transport).execute(rpc: blockNumberRpc(), parameters: [:])
+            XCTFail("Expected an error")
+        } catch {
+            XCTAssertEqual(RpcErrorClassifier.classify(error), .nodeFault(.rateLimited))
+        }
+
+        XCTAssertEqual(transport.calls.map(\.node.url), [node1.url, node2.url])
+    }
+
     func testMultiNodeUsesShortTimeout() async throws {
         let transport = FakeTransport([
             node1.url: [.success(Self.result("0x1"))],

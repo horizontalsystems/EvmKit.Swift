@@ -3,9 +3,22 @@ import Combine
 import Foundation
 import HsExtensions
 
+protocol ITransactionSyncHandler: AnyObject {
+    @discardableResult func handle(transactions: [Transaction], initial: Bool) -> [FullTransaction]
+}
+
+extension TransactionManager: ITransactionSyncHandler {}
+
 class TransactionSyncManager {
-    private let transactionManager: TransactionManager
+    /// A new block reported this soon after a finished sync does not start another one.
+    private static let newBlockSyncSkipInterval: TimeInterval = 5
+
+    private let syncHandler: ITransactionSyncHandler
+    /// A monotonic clock that keeps counting while the device sleeps, so neither changes of the wall clock nor a sleep
+    /// move the skip window.
+    private let now: () -> TimeInterval
     private var tasks = Set<AnyTask>()
+    private var lastSyncFinishTime: TimeInterval?
 
     private var _syncers = [ITransactionSyncer]()
 
@@ -20,8 +33,9 @@ class TransactionSyncManager {
         }
     }
 
-    init(transactionManager: TransactionManager) {
-        self.transactionManager = transactionManager
+    init(transactionManager: ITransactionSyncHandler, now: @escaping () -> TimeInterval = MonotonicClock.now) {
+        syncHandler = transactionManager
+        self.now = now
     }
 
     private func _handle(resultArray: [([Transaction], Bool)]) {
@@ -38,7 +52,7 @@ class TransactionSyncManager {
             }
         }
 
-        transactionManager.handle(transactions: Array(dictionary.values), initial: initial)
+        syncHandler.handle(transactions: Array(dictionary.values), initial: initial)
     }
 
     static func merge(lhsTransaction lhs: Transaction, rhsTransaction rhs: Transaction) -> Transaction {
@@ -65,12 +79,14 @@ class TransactionSyncManager {
     private func handleSuccess(resultArray: [([Transaction], Bool)]) {
         queue.async {
             self._handle(resultArray: resultArray)
+            self.lastSyncFinishTime = self.now()
             self._state = .synced
         }
     }
 
     private func handleError(error: Error) {
         queue.async {
+            self.lastSyncFinishTime = self.now()
             self._state = .notSynced(error: error)
         }
     }
@@ -133,6 +149,22 @@ extension TransactionSyncManager {
 
     func sync() {
         queue.async {
+            self._sync()
+        }
+    }
+
+    /// Syncs on a new block height, unless a sync finished moments ago (e.g. the one started together with the block
+    /// height request on start or refresh).
+    func syncOnNewBlock() {
+        queue.async {
+            if let lastSyncFinishTime = self.lastSyncFinishTime {
+                let elapsed = self.now() - lastSyncFinishTime
+
+                if elapsed >= 0, elapsed < Self.newBlockSyncSkipInterval {
+                    return
+                }
+            }
+
             self._sync()
         }
     }

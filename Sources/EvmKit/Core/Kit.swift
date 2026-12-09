@@ -283,7 +283,7 @@ extension Kit: IBlockchainDelegate {
         state.lastBlockHeight = lastBlockHeight
 
         lastBlockHeightSubject.send(lastBlockHeight)
-        transactionSyncManager.sync()
+        transactionSyncManager.syncOnNewBlock()
     }
 
     func onUpdate(accountState: AccountState) {

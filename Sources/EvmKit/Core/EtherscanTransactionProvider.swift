@@ -4,14 +4,24 @@ import Foundation
 import HsToolKit
 
 class EtherscanTransactionProvider {
-    private let networkManager: NetworkManager
+    typealias FetchJson = (_ url: String, _ parameters: [String: Any]) async throws -> Any
+
+    private let fetchJson: FetchJson
     private let baseUrl: String
     private let address: Address
     private let chainId: Int
     private let syncedState: SyncedState
 
-    init(baseUrl: String, apiKeys: [String], address: Address, chainId: Int, logger: Logger) {
-        networkManager = NetworkManager(logger: logger)
+    convenience init(baseUrl: String, apiKeys: [String], address: Address, chainId: Int, logger: Logger) {
+        let networkManager = NetworkManager(logger: logger)
+
+        self.init(baseUrl: baseUrl, apiKeys: apiKeys, address: address, chainId: chainId) { url, parameters in
+            try await networkManager.fetchJson(url: url, method: .get, parameters: parameters, responseCacherBehavior: .doNotCache)
+        }
+    }
+
+    init(baseUrl: String, apiKeys: [String], address: Address, chainId: Int, fetchJson: @escaping FetchJson) {
+        self.fetchJson = fetchJson
         self.baseUrl = baseUrl
         self.address = address
         self.chainId = chainId
@@ -19,8 +29,9 @@ class EtherscanTransactionProvider {
         syncedState = .init(apiKeys: apiKeys)
     }
 
-    private func fetch(params: [String: Any], retryCount: Int = 0) async throws -> [[String: Any]] {
-        if let delay = await syncedState.getDelay() {
+    private func fetch(params: [String: Any]) async throws -> [[String: Any]] {
+        // Waits until no other request of this provider is due and no rate-limit pause is running, then takes the slot.
+        while let delay = await syncedState.getDelay() {
             try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
         }
 
@@ -30,7 +41,7 @@ class EtherscanTransactionProvider {
         parameters["apikey"] = await syncedState.getApiKey()
         parameters["chainid"] = chainId
 
-        let json = try await networkManager.fetchJson(url: urlString, method: .get, parameters: parameters, responseCacherBehavior: .doNotCache)
+        let json = try await fetchJson(urlString, parameters)
 
         guard let map = json as? [String: Any] else {
             throw RequestError.invalidResponse
@@ -50,11 +61,10 @@ class EtherscanTransactionProvider {
                 return []
             }
 
+            // Not repeated at once: the syncers ignore the error and the next sync asks again. The pause keeps the other
+            // requests of this sync from being rejected as well.
             if message == "NOTOK", let result, result.contains("limit reached") {
-                if retryCount < 2 {
-                    return try await fetch(params: params, retryCount: retryCount + 1)
-                }
-
+                await syncedState.pauseAfterRateLimit()
                 throw RequestError.rateLimitExceeded
             }
 
@@ -158,6 +168,9 @@ extension EtherscanTransactionProvider {
     }
 
     actor SyncedState {
+        private static let requestInterval: TimeInterval = 1
+        private static let rateLimitPause: TimeInterval = 5
+
         private let apiKeys: [String]
         private var index = 0
         private var nextRequestTime: TimeInterval = 0
@@ -166,23 +179,36 @@ extension EtherscanTransactionProvider {
             self.apiKeys = apiKeys
         }
 
-        func getApiKey() -> String {
+        func getApiKey() -> String? {
+            guard !apiKeys.isEmpty else {
+                return nil
+            }
+
             index = (index + 1) % apiKeys.count
             return apiKeys[index]
         }
 
+        /// Returns nil and takes the request slot when a request may be sent now, otherwise the time to wait before asking
+        /// again. A single wait never exceeds the rate-limit pause.
         func getDelay() -> TimeInterval? {
-            let interval: TimeInterval = 1
-            let now = Date().timeIntervalSince1970
+            let now = Self.now()
 
-            if now > nextRequestTime {
-                nextRequestTime = now + interval
-                return nil
-            } else {
-                let delay = nextRequestTime - now
-                nextRequestTime += interval
-                return delay
+            guard now >= nextRequestTime else {
+                return min(nextRequestTime - now, Self.rateLimitPause)
             }
+
+            nextRequestTime = now + Self.requestInterval
+            return nil
+        }
+
+        func pauseAfterRateLimit() {
+            nextRequestTime = max(nextRequestTime, Self.now() + Self.rateLimitPause)
+        }
+
+        /// A monotonic clock that keeps counting while the device sleeps, so neither changes of the wall clock nor a sleep
+        /// stretch a wait.
+        private static func now() -> TimeInterval {
+            MonotonicClock.now()
         }
     }
 }

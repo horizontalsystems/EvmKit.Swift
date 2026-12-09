@@ -14,8 +14,25 @@ public class ApiRpcSyncer {
     private var cancellables = Set<AnyCancellable>()
     private var tasks = Set<AnyTask>()
 
-    private var isStarted = false
+    private let isStartedLock = NSLock()
+    private var _isStarted = false
+
+    // Written only on the main queue, where the timer is scheduled; deinit reads `timer` once to invalidate it there.
     private var timer: Timer?
+    private var isInBackground = false
+
+    private var isStarted: Bool {
+        get {
+            isStartedLock.lock()
+            defer { isStartedLock.unlock() }
+            return _isStarted
+        }
+        set {
+            isStartedLock.lock()
+            _isStarted = newValue
+            isStartedLock.unlock()
+        }
+    }
 
     public private(set) var state: SyncerState = .notReady(error: Kit.SyncError.notStarted) {
         didSet {
@@ -41,22 +58,40 @@ public class ApiRpcSyncer {
     }
 
     deinit {
-        stop()
+        // The timer is captured by value: a block holding self would never run once self is gone.
+        let timer = timer
+        DispatchQueue.main.async {
+            timer?.invalidate()
+        }
     }
 
     @objc func onEnterBackground() {
-        timer?.invalidate()
+        DispatchQueue.main.async { [weak self] in
+            guard let self else {
+                return
+            }
+
+            isInBackground = true
+            updateTimerOnMain()
+        }
     }
 
     @objc func onEnterForeground() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else {
+                return
+            }
+
+            isInBackground = false
+            updateTimerOnMain()
+        }
+    }
+
+    @objc func onFireTimer() {
         guard isStarted else {
             return
         }
 
-        startTimer()
-    }
-
-    @objc func onFireTimer() {
         Task { [weak self, weak rpcApiProvider] in
             guard let rpcApiProvider else {
                 return
@@ -67,15 +102,38 @@ public class ApiRpcSyncer {
         }.store(in: &tasks)
     }
 
-    private func startTimer() {
-        timer?.invalidate()
-
-        DispatchQueue.main.async { [weak self, syncInterval] in
-            self?.timer = Timer.scheduledTimer(withTimeInterval: syncInterval, repeats: true) { [weak self] _ in
-                self?.onFireTimer()
+    private func updateTimer() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else {
+                return
             }
-            self?.timer?.tolerance = 0.5
+
+            updateTimerOnMain()
         }
+    }
+
+    /// Brings the timer in line with the current state, so the order in which queued updates run does not matter.
+    /// Reachability is read here, on main, where `ReachabilityManager` updates it.
+    private func updateTimerOnMain() {
+        let shouldRun = isStarted && !isInBackground && reachabilityManager.isReachable
+
+        guard shouldRun else {
+            timer?.invalidate()
+            timer = nil
+            return
+        }
+
+        // A running timer is kept, so its tick phase is not reset.
+        guard timer == nil else {
+            return
+        }
+
+        let timer = Timer.scheduledTimer(withTimeInterval: syncInterval, repeats: true) { [weak self] _ in
+            self?.onFireTimer()
+        }
+        timer.tolerance = 0.5
+
+        self.timer = timer
     }
 
     private func handleUpdate(reachable: Bool) {
@@ -85,11 +143,11 @@ public class ApiRpcSyncer {
 
         if reachable {
             state = .ready
-            startTimer()
         } else {
             state = .notReady(error: Kit.SyncError.noNetworkConnection)
-            timer?.invalidate()
         }
+
+        updateTimer()
     }
 }
 
@@ -111,7 +169,7 @@ extension ApiRpcSyncer: IRpcSyncer {
         tasks = Set()
 
         state = .notReady(error: Kit.SyncError.notStarted)
-        timer?.invalidate()
+        updateTimer()
     }
 
     public func fetch<T>(rpc: JsonRpc<T>) async throws -> T {

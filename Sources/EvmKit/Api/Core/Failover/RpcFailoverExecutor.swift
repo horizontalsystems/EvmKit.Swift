@@ -103,6 +103,13 @@ struct RpcFailoverExecutor {
                         throw error
                     }
 
+                    // Repeating at once to the only node that is limiting would only be limited again; the caller retries later.
+                    // A broadcast (not safe to resend) is exempt and keeps all its attempts: nothing retries a user's send
+                    // later, and a rate-limited reply means the node did not take the transaction, so repeating it is safe.
+                    if nodes.count == 1, kind == .rateLimited, rpc.isSafeToResend {
+                        throw error
+                    }
+
                     lastError = error
                 }
             }
