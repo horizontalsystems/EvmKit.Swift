@@ -10,7 +10,7 @@ protocol ITransactionSyncHandler: AnyObject {
 extension TransactionManager: ITransactionSyncHandler {}
 
 class TransactionSyncManager {
-    /// A new block reported this soon after a finished sync does not start another one.
+    /// The first new block after a direct sync does not start another sync when it is reported this soon after one finished.
     private static let newBlockSyncSkipInterval: TimeInterval = 5
 
     private let syncHandler: ITransactionSyncHandler
@@ -19,6 +19,9 @@ class TransactionSyncManager {
     private let now: () -> TimeInterval
     private var tasks = Set<AnyTask>()
     private var lastSyncFinishTime: TimeInterval?
+    /// Set by a direct sync (start or refresh), which is requested together with the block height; cleared by the first
+    /// new block after it. Syncs on later blocks are never skipped.
+    private var directSyncAwaitsNewBlock = false
 
     private var _syncers = [ITransactionSyncer]()
 
@@ -149,15 +152,19 @@ extension TransactionSyncManager {
 
     func sync() {
         queue.async {
+            self.directSyncAwaitsNewBlock = true
             self._sync()
         }
     }
 
-    /// Syncs on a new block height, unless a sync finished moments ago (e.g. the one started together with the block
-    /// height request on start or refresh).
+    /// Syncs on a new block height. Only the first new block after a direct sync is skipped, and only when a sync finished
+    /// moments ago: that block height was requested together with the direct sync, so its sync would repeat the same queries.
     func syncOnNewBlock() {
         queue.async {
-            if let lastSyncFinishTime = self.lastSyncFinishTime {
+            let isFirstAfterDirectSync = self.directSyncAwaitsNewBlock
+            self.directSyncAwaitsNewBlock = false
+
+            if isFirstAfterDirectSync, let lastSyncFinishTime = self.lastSyncFinishTime {
                 let elapsed = self.now() - lastSyncFinishTime
 
                 if elapsed >= 0, elapsed < Self.newBlockSyncSkipInterval {

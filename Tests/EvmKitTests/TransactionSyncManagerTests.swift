@@ -31,7 +31,7 @@ final class TransactionSyncManagerTests: XCTestCase {
         XCTAssertEqual(syncer.count, 1)
     }
 
-    func testNewBlockSyncWithinWindowAfterFinishedSyncIsSkipped() {
+    func testFirstNewBlockSyncWithinWindowAfterDirectSyncIsSkipped() {
         performAndWaitForSynced { manager.sync() }
 
         clock.advance(by: 4)
@@ -46,6 +46,29 @@ final class TransactionSyncManagerTests: XCTestCase {
         performAndWaitForSynced { manager.sync() }
 
         clock.advance(by: 6)
+        performAndWaitForSynced { manager.syncOnNewBlock() }
+
+        XCTAssertEqual(syncer.count, 2)
+    }
+
+    func testOnlyFirstNewBlockAfterDirectSyncIsSkipped() {
+        performAndWaitForSynced { manager.sync() }
+
+        clock.advance(by: 1)
+        manager.syncOnNewBlock()
+        XCTAssertEqual(manager.state, .synced)
+        XCTAssertEqual(syncer.count, 1)
+
+        clock.advance(by: 1)
+        performAndWaitForSynced { manager.syncOnNewBlock() }
+
+        XCTAssertEqual(syncer.count, 2)
+    }
+
+    func testNewBlockSyncWithinWindowAfterNewBlockSyncRuns() {
+        performAndWaitForSynced { manager.syncOnNewBlock() }
+
+        clock.advance(by: 1)
         performAndWaitForSynced { manager.syncOnNewBlock() }
 
         XCTAssertEqual(syncer.count, 2)
