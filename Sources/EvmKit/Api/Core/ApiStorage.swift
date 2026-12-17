@@ -5,12 +5,12 @@ import GRDB
 class ApiStorage {
     private let dbPool: DatabasePool
 
-    init(databaseDirectoryUrl: URL, databaseFileName: String) {
+    init(databaseDirectoryUrl: URL, databaseFileName: String) throws {
         let databaseURL = databaseDirectoryUrl.appendingPathComponent("\(databaseFileName).sqlite")
 
-        dbPool = try! DatabasePool(path: databaseURL.path)
+        dbPool = try .evmKitPool(path: databaseURL.path)
 
-        try? migrator.migrate(dbPool)
+        try migrator.migrate(dbPool)
     }
 
     var migrator: DatabaseMigrator {
@@ -45,13 +45,15 @@ class ApiStorage {
 
 extension ApiStorage: IApiStorage {
     var lastBlockHeight: Int? {
-        try! dbPool.read { db in
-            try BlockchainState.fetchOne(db)?.lastBlockHeight
+        get throws {
+            try dbPool.read { db in
+                try BlockchainState.fetchOne(db)?.lastBlockHeight
+            }
         }
     }
 
-    func save(lastBlockHeight: Int) {
-        _ = try? dbPool.write { db in
+    func save(lastBlockHeight: Int) throws {
+        try dbPool.write { db in
             let state = try BlockchainState.fetchOne(db) ?? BlockchainState()
             state.lastBlockHeight = lastBlockHeight
             try state.insert(db)
@@ -59,13 +61,15 @@ extension ApiStorage: IApiStorage {
     }
 
     var accountState: AccountState? {
-        try! dbPool.read { db in
-            try AccountState.fetchOne(db)
+        get throws {
+            try dbPool.read { db in
+                try AccountState.fetchOne(db)
+            }
         }
     }
 
-    func save(accountState: AccountState) {
-        _ = try? dbPool.write { db in
+    func save(accountState: AccountState) throws {
+        try dbPool.write { db in
             try accountState.save(db)
         }
     }

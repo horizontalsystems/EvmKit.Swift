@@ -4,12 +4,12 @@ import GRDB
 public class TransactionSyncerStateStorage {
     private let dbPool: DatabasePool
 
-    public init(databaseDirectoryUrl: URL, databaseFileName: String) {
+    public init(databaseDirectoryUrl: URL, databaseFileName: String) throws {
         let databaseURL = databaseDirectoryUrl.appendingPathComponent("\(databaseFileName).sqlite")
 
-        dbPool = try! DatabasePool(path: databaseURL.path)
+        dbPool = try .evmKitPool(path: databaseURL.path)
 
-        try! migrator.migrate(dbPool)
+        try migrator.migrate(dbPool)
     }
 
     var migrator: DatabaseMigrator {

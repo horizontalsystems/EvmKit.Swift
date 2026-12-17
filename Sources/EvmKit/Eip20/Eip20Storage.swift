@@ -5,12 +5,12 @@ import GRDB
 public class Eip20Storage {
     private let dbPool: DatabasePool
 
-    init(databaseDirectoryUrl: URL, databaseFileName: String) {
+    init(databaseDirectoryUrl: URL, databaseFileName: String) throws {
         let databaseURL = databaseDirectoryUrl.appendingPathComponent("\(databaseFileName).sqlite")
 
-        dbPool = try! DatabasePool(path: databaseURL.path)
+        dbPool = try .evmKitPool(path: databaseURL.path)
 
-        try? migrator.migrate(dbPool)
+        try migrator.migrate(dbPool)
     }
 
     var migrator: DatabaseMigrator {
@@ -53,40 +53,42 @@ public class Eip20Storage {
 }
 
 public extension Eip20Storage {
-    func balance(contractAddress: Address) -> BigUInt? {
-        try! dbPool.read { db in
+    func balance(contractAddress: Address) throws -> BigUInt? {
+        try dbPool.read { db in
             try Eip20Balance.filter(Eip20Balance.Columns.contractAddress == contractAddress.hex).fetchOne(db)?.value
         }
     }
 
-    func save(balance: BigUInt, contractAddress: Address) {
-        _ = try? dbPool.write { db in
+    func save(balance: BigUInt, contractAddress: Address) throws {
+        try dbPool.write { db in
             try Eip20Balance(contractAddress: contractAddress.hex, value: balance).insert(db)
         }
     }
 
-    func lastEvent() -> Event? {
-        try! dbPool.read { db in
+    func lastEvent() throws -> Event? {
+        try dbPool.read { db in
             try Event.order(Event.Columns.blockNumber.desc).fetchOne(db)
         }
     }
 
-    func events() -> [Event] {
-        try! dbPool.read { db in
+    func events() throws -> [Event] {
+        try dbPool.read { db in
             try Event.fetchAll(db)
         }
     }
 
-    func events(hashes: [Data]) -> [Event] {
-        try! dbPool.read { db in
-            try Event
-                .filter(hashes.contains(Event.Columns.hash))
-                .fetchAll(db)
+    func events(hashes: [Data]) throws -> [Event] {
+        try dbPool.read { db in
+            try StorageChunk.chunks(hashes: hashes).flatMap { chunk in
+                try Event
+                    .filter(chunk.contains(Event.Columns.hash))
+                    .fetchAll(db)
+            }
         }
     }
 
-    func save(events: [Event]) {
-        try! dbPool.write { db in
+    func save(events: [Event]) throws {
+        try dbPool.write { db in
             for event in events {
                 try event.save(db)
             }

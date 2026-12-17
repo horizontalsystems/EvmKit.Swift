@@ -27,8 +27,8 @@ public class AccountState: Record {
     }
 
     required init(row: Row) throws {
-        balance = row[Columns.balance]
-        nonce = row[Columns.nonce]
+        balance = try row.required(Columns.balance)
+        nonce = try row.required(Columns.nonce)
 
         try super.init(row: row)
     }

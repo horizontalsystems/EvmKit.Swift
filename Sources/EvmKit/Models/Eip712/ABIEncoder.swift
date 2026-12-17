@@ -23,9 +23,17 @@ public final class ABIEncoder {
     /// Encodes an `ABIValue`
     public func encode(_ value: ABIValue) throws {
         switch value {
-        case let .uint(_, value):
+        case let .uint(bits, value):
+            try validate(bits: bits)
+            guard value.bitWidth <= bits else {
+                throw ABIError.integerOverflow
+            }
             try encode(value)
-        case let .int(_, value):
+        case let .int(bits, value):
+            try validate(bits: bits)
+            guard value.fitsSigned(bits: bits) else {
+                throw ABIError.integerOverflow
+            }
             try encode(value)
         case let .address(address):
             try encode(address)
@@ -41,18 +49,31 @@ public final class ABIEncoder {
             try encode(signature: f.description)
             try encode(tuple: args)
         case let .array(type, array):
-            precondition(!array.contains(where: { $0.type != type }), "Array can only contain values of type \(type)")
+            try validate(array: array, type: type)
             try encode(tuple: array)
         case let .dynamicBytes(data):
             try encode(data, static: false)
         case let .string(string):
             try encode(string)
         case let .dynamicArray(type, array):
-            precondition(!array.contains(where: { $0.type != type }), "Array can only contain values of type \(type)")
+            try validate(array: array, type: type)
             try encode(array.count)
             try encode(tuple: array)
         case let .tuple(array):
             try encode(tuple: array)
+        }
+    }
+
+    private func validate(bits: Int) throws {
+        guard 8 ... 256 ~= bits, bits % 8 == 0 else {
+            throw ABIError.invalidArgumentType
+        }
+    }
+
+    /// An array can only contain values of its type.
+    private func validate(array: [ABIValue], type: ABIType) throws {
+        guard array.allSatisfy({ $0.type == type }) else {
+            throw ABIError.invalidArgumentType
         }
     }
 
@@ -119,9 +140,9 @@ public final class ABIEncoder {
 
     /// Encodes a `BigInt` field.
     ///
-    /// - Throws: `ABIError.integerOverflow` if the value has more than 256 bits.
+    /// - Throws: `ABIError.integerOverflow` if the value does not fit into a signed 256-bit integer.
     public func encode(_ value: BigInt) throws {
-        guard let serialized = value.serialize(bitWidth: ABIEncoder.encodedIntSize) else {
+        guard let serialized = value.serialize(byteCount: ABIEncoder.encodedIntSize) else {
             throw ABIError.integerOverflow
         }
         data.append(serialized)
@@ -134,7 +155,7 @@ public final class ABIEncoder {
         }
         let count = min(32, bytes.count)
         let padding = ((count + 31) / 32) * 32 - count
-        data.append(bytes[0 ..< count])
+        data.append(bytes.prefix(count))
         data.append(Data(repeating: 0, count: padding))
     }
 

@@ -14,7 +14,7 @@ public struct ContractEvent {
     public var signature: Data {
         let argumentTypes = arguments.map(\.type).joined(separator: ",")
         let structure = "\(name)(\(argumentTypes))"
-        return Crypto.sha3(structure.data(using: .ascii)!)
+        return Crypto.sha3(Data(structure.utf8))
     }
 }
 

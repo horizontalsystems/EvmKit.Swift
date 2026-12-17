@@ -1,8 +1,19 @@
+import Foundation
+
 class NonceProvider: INonceProvider {
-    var providers: [INonceProvider] = []
+    private let lock = NSLock()
+    private var _providers: [INonceProvider] = []
+
+    private var providers: [INonceProvider] {
+        lock.lock()
+        defer { lock.unlock() }
+        return _providers
+    }
 
     func add(provider: INonceProvider) {
-        providers.append(provider)
+        lock.lock()
+        _providers.append(provider)
+        lock.unlock()
     }
 }
 

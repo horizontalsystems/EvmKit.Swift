@@ -122,6 +122,9 @@ public indirect enum ABIValue: Equatable {
     public init(_ value: Any, type: ABIType) throws {
         switch (type, value) {
         case let (.uint(bits), value as Int):
+            guard value >= 0 else {
+                throw ABIError.invalidArgumentType
+            }
             self = .uint(bits: bits, BigUInt(value))
         case let (.uint(bits), value as UInt):
             self = .uint(bits: bits, BigUInt(value))
@@ -140,11 +143,10 @@ public indirect enum ABIValue: Equatable {
         case let (.ufixed(bits, scale), value as BigUInt):
             self = .ufixed(bits: bits, scale, value)
         case let (.bytes(size), data as Data):
-            if data.count > size {
-                self = .bytes(data[..<size])
-            } else {
-                self = .bytes(data)
+            guard size >= 0 else {
+                throw ABIError.invalidArgumentType
             }
+            self = .bytes(Data(data.prefix(size)))
         case let (.function(f), args as [Any]):
             self = try .function(f, f.castArguments(args))
         case let (.array(type, _), array as [Any]):

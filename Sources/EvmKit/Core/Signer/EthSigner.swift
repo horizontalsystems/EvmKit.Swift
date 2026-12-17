@@ -20,11 +20,22 @@ class EthSigner {
     }
 
     func sign(message: Data, isLegacy: Bool = false) throws -> Data {
-        try Crypto.ellipticSign(isLegacy ? message : prefixed(message: message), privateKey: privateKey)
+        // A legacy message is signed as it is, in place of a hash.
+        guard !isLegacy || message.count == 32 else {
+            throw Signer.SignError.invalidMessageLength
+        }
+
+        return try sign(hash: isLegacy ? message : prefixed(message: message))
     }
 
     func sign(eip712TypedData: EIP712TypedData) throws -> Data {
         let signHash = try eip712TypedData.signHash()
-        return try Crypto.ellipticSign(signHash, privateKey: privateKey)
+        return try sign(hash: signHash)
+    }
+
+    private func sign(hash: Data) throws -> Data {
+        try Signer.validate(privateKey: privateKey)
+
+        return try Crypto.ellipticSign(hash, privateKey: privateKey)
     }
 }

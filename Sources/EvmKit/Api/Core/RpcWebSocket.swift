@@ -28,6 +28,12 @@ extension RpcWebSocket: IRpcWebSocket {
 
     func send(rpc: JsonRpc<some Any>, rpcId: Int) throws {
         let parameters = rpc.parameters(id: rpcId)
+
+        // `data(withJSONObject:)` raises an Objective-C exception for an invalid object, `try` does not catch it.
+        guard JSONSerialization.isValidJSONObject(parameters) else {
+            throw SendError.invalidParameters
+        }
+
         let data = try JSONSerialization.data(withJSONObject: parameters)
 
         try socket.send(data: data, completionHandler: nil)
@@ -65,6 +71,10 @@ extension RpcWebSocket: IWebSocketDelegate {
 }
 
 extension RpcWebSocket {
+    enum SendError: Error {
+        case invalidParameters
+    }
+
     enum ParseError: Error {
         case invalidResponse(jsonObject: Any)
     }

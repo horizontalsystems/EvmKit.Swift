@@ -67,61 +67,58 @@ public class ContractMethodHelper {
         return data + arraysData
     }
 
+    /// Decodes like `decodeABIThrowing`. When the data is malformed, every element of the result is `NSNull`, so a caller that
+    /// reads an element by index and casts it with `as?` gets `nil`.
     public class func decodeABI(inputArguments: Data, argumentTypes: [Any]) -> [Any] {
+        (try? decodeABIThrowing(inputArguments: inputArguments, argumentTypes: argumentTypes)) ?? [Any](repeating: NSNull(), count: argumentTypes.count)
+    }
+
+    /// The data comes from contracts, nodes and dApps, so every offset and length in it is checked.
+    public class func decodeABIThrowing(inputArguments: Data, argumentTypes: [Any]) throws -> [Any] {
+        let reader = DecodeReader(data: inputArguments)
         var position = 0
         var parsedArguments = [Any]()
 
         for type in argumentTypes {
             switch type {
             case is BigUInt.Type:
-                let data = Data(inputArguments[position ..< position + 32])
-                parsedArguments.append(BigUInt(data))
+                try parsedArguments.append(BigUInt(reader.word(at: position)))
                 position += 32
 
             case is [BigUInt].Type:
-                let arrayPosition = parseInt(data: inputArguments[position ..< position + 32])
-                let array: [BigUInt] = parseBigUInt(startPosition: arrayPosition, inputArguments: inputArguments)
-                parsedArguments.append(array)
+                let words = try reader.wordArray(at: reader.int(at: position))
+                parsedArguments.append(words.map { BigUInt($0) })
                 position += 32
 
             case is Address.Type:
-                let data = Data(inputArguments[position ..< position + 32])
-                parsedArguments.append(Address(raw: data))
+                try parsedArguments.append(Address(raw: reader.word(at: position)))
                 position += 32
 
             case is [Address].Type:
-                let arrayPosition = parseInt(data: inputArguments[position ..< position + 32])
-                let array: [Address] = parseAddresses(startPosition: arrayPosition, inputArguments: inputArguments)
-                parsedArguments.append(array)
+                let words = try reader.wordArray(at: reader.int(at: position))
+                parsedArguments.append(words.map { Address(raw: $0) })
                 position += 32
 
             case is Data.Type:
-                let dataPosition = parseInt(data: inputArguments[position ..< position + 32])
-                let data: Data = parseData(startPosition: dataPosition, inputArguments: inputArguments)
-                parsedArguments.append(data)
+                try parsedArguments.append(reader.data(at: reader.int(at: position)))
                 position += 32
 
             case is [Data].Type:
-                let dataPosition = parseInt(data: inputArguments[position ..< position + 32])
-                let data: [Data] = parseDataArray(startPosition: dataPosition, inputArguments: inputArguments)
-                parsedArguments.append(data)
+                try parsedArguments.append(reader.wordArray(at: reader.int(at: position)))
                 position += 32
 
             case is MulticallParameters.Type:
-                let dataPosition = parseInt(data: inputArguments[position ..< position + 32])
-                let data: [Data] = parseContractDataArray(startPosition: dataPosition, inputArguments: inputArguments)
-                parsedArguments.append(data)
+                try parsedArguments.append(reader.dataArray(at: reader.int(at: position)))
                 position += 32
 
             case let object as DynamicStructParameter:
-                let argumentsPosition = parseInt(data: inputArguments[position ..< position + 32])
-                let data: [Any] = decodeABI(inputArguments: Data(inputArguments[argumentsPosition ..< inputArguments.count]), argumentTypes: object.arguments)
-                parsedArguments.append(data)
+                let data = try reader.suffix(from: reader.int(at: position))
+                try parsedArguments.append(decodeABIThrowing(inputArguments: data, argumentTypes: object.arguments))
                 position += 32
 
             case let object as StaticStructParameter:
-                let data: [Any] = decodeABI(inputArguments: Data(inputArguments[position ..< inputArguments.count]), argumentTypes: object.arguments)
-                parsedArguments.append(data)
+                let data = try reader.suffix(from: position)
+                try parsedArguments.append(decodeABIThrowing(inputArguments: data, argumentTypes: object.arguments))
                 position += 32 * object.arguments.count
 
             default: ()
@@ -132,72 +129,7 @@ public class ContractMethodHelper {
     }
 
     public static func methodId(signature: String) -> Data {
-        Crypto.sha3(signature.data(using: .ascii)!)[0 ... 3]
-    }
-
-    private class func parseInt(data: Data) -> Int {
-        Data(data.reversed()).hs.to(type: Int.self)
-    }
-
-    private class func parseAddresses(startPosition: Int, inputArguments: Data) -> [Address] {
-        let arrayStartPosition = startPosition + 32
-        let size = parseInt(data: inputArguments[startPosition ..< arrayStartPosition])
-        var addresses = [Address]()
-
-        for i in 0 ..< size {
-            let addressData = Data(inputArguments[(arrayStartPosition + 32 * i) ..< (arrayStartPosition + 32 * (i + 1))])
-            addresses.append(Address(raw: addressData))
-        }
-
-        return addresses
-    }
-
-    private class func parseBigUInt(startPosition: Int, inputArguments: Data) -> [BigUInt] {
-        let arrayStartPosition = startPosition + 32
-        let size = parseInt(data: inputArguments[startPosition ..< arrayStartPosition])
-        var bigUInts = [BigUInt]()
-
-        for i in 0 ..< size {
-            let bigUIntData = Data(inputArguments[(arrayStartPosition + 32 * i) ..< (arrayStartPosition + 32 * (i + 1))])
-            bigUInts.append(BigUInt(bigUIntData))
-        }
-
-        return bigUInts
-    }
-
-    private class func parseData(startPosition: Int, inputArguments: Data) -> Data {
-        let dataStartPosition = startPosition + 32
-        let size = parseInt(data: inputArguments[startPosition ..< dataStartPosition])
-        return Data(inputArguments[dataStartPosition ..< (dataStartPosition + size)])
-    }
-
-    private class func parseContractDataArray(startPosition: Int, inputArguments: Data) -> [Data] {
-        let arrayStartPosition = startPosition + 32
-        let size = parseInt(data: inputArguments[startPosition ..< arrayStartPosition])
-        var dataArray = [Data]()
-
-        for i in 0 ..< size {
-            let position = parseInt(data: inputArguments[(arrayStartPosition + 32 * i) ..< (arrayStartPosition + 32 * (i + 1))])
-
-            let startMethodPosition = arrayStartPosition + position
-            let methodSize = parseInt(data: inputArguments[startMethodPosition ..< startMethodPosition + 32])
-            let method = inputArguments[startMethodPosition + 32 ..< startMethodPosition + 32 + methodSize]
-            dataArray.append(method)
-        }
-
-        return dataArray
-    }
-
-    private class func parseDataArray(startPosition: Int, inputArguments: Data) -> [Data] {
-        let arrayStartPosition = startPosition + 32
-        let size = parseInt(data: inputArguments[startPosition ..< arrayStartPosition])
-        var dataArray = [Data]()
-
-        for i in 0 ..< size {
-            dataArray.append(Data(inputArguments[(arrayStartPosition + 32 * i) ..< (arrayStartPosition + 32 * (i + 1))]))
-        }
-
-        return dataArray
+        Crypto.sha3(Data(signature.utf8))[0 ... 3]
     }
 
     private static func encode(data32Array: [Data]) -> Data {
@@ -252,5 +184,102 @@ public class ContractMethodHelper {
         }
 
         return data + Data(repeating: 0, count: max(0, 32 - data.count % 32))
+    }
+}
+
+public extension ContractMethodHelper {
+    enum DecodeError: Error {
+        case outOfBounds
+    }
+}
+
+extension ContractMethodHelper {
+    /// Reads ABI words, throwing `DecodeError.outOfBounds` for every position or length that does not fit into the data.
+    private struct DecodeReader {
+        private static let wordSize = 32
+
+        private let data: Data
+
+        init(data: Data) {
+            // A copy with indices from zero; the input may be a slice.
+            self.data = Data(data)
+        }
+
+        private func sum(_ lhs: Int, _ rhs: Int) throws -> Int {
+            let (result, overflow) = lhs.addingReportingOverflow(rhs)
+
+            guard !overflow else {
+                throw DecodeError.outOfBounds
+            }
+
+            return result
+        }
+
+        private func slice(from position: Int, length: Int) throws -> Data {
+            guard position >= 0, length >= 0, try sum(position, length) <= data.count else {
+                throw DecodeError.outOfBounds
+            }
+
+            return Data(data[position ..< position + length])
+        }
+
+        func word(at position: Int) throws -> Data {
+            try slice(from: position, length: Self.wordSize)
+        }
+
+        func int(at position: Int) throws -> Int {
+            guard let value = try Int(exactly: BigUInt(word(at: position))) else {
+                throw DecodeError.outOfBounds
+            }
+
+            return value
+        }
+
+        func suffix(from position: Int) throws -> Data {
+            guard position >= 0, position <= data.count else {
+                throw DecodeError.outOfBounds
+            }
+
+            return Data(data[position...])
+        }
+
+        /// Length-prefixed bytes.
+        func data(at position: Int) throws -> Data {
+            let length = try int(at: position)
+            return try slice(from: sum(position, Self.wordSize), length: length)
+        }
+
+        /// Length-prefixed array of words.
+        func wordArray(at position: Int) throws -> [Data] {
+            let count = try int(at: position)
+            let start = try sum(position, Self.wordSize)
+
+            // Checked before the loop: the count itself may be anything.
+            guard count <= (data.count - start) / Self.wordSize else {
+                throw DecodeError.outOfBounds
+            }
+
+            return try (0 ..< count).map { try word(at: start + $0 * Self.wordSize) }
+        }
+
+        /// Length-prefixed array of offsets, relative to the first of them, each pointing to length-prefixed bytes.
+        func dataArray(at position: Int) throws -> [Data] {
+            let start = try sum(position, Self.wordSize)
+            var totalLength = 0
+
+            return try wordArray(at: position).indices.map { index in
+                let offset = try int(at: start + index * Self.wordSize)
+                let itemPosition = try sum(start, offset)
+
+                // Many offsets may point to the same large item; without the limit a small input would expand into gigabytes.
+                totalLength = try sum(totalLength, int(at: itemPosition))
+
+                guard totalLength <= data.count else {
+                    throw DecodeError.outOfBounds
+                }
+
+                return try data(at: itemPosition)
+            }
+        }
     }
 }

@@ -12,14 +12,18 @@ class RpcBlockchain {
     private let transactionBuilder: TransactionBuilder
     private var logger: Logger?
 
-    // Guards every mutable property below. Never held across an `await` or while calling the delegate.
+    /// Guards every mutable property below. Never held across an `await` or while calling the delegate.
     private let queue = DispatchQueue(label: "io.horizontalsystems.evm_kit.rpc_blockchain", qos: .userInitiated)
+    // Calls the delegate in the order in which the state changed. Work is added while `queue` is held, never the other way round.
+    private let delegateQueue = DispatchQueue(label: "io.horizontalsystems.evm_kit.rpc_blockchain.delegate", qos: .userInitiated)
     private var tasks = Set<AnyTask>()
     private var _syncState: SyncState = .notSynced(error: Kit.SyncError.notStarted)
     private var lastBlockHeightHighWater: Int?
     private var accountSyncGeneration = 0
     private var accountSyncInFlight = false
     private var accountSyncTask: AnyTask?
+    /// Set by `stop()`. Until the next `start()` or `refresh()` late callbacks and batches are ignored.
+    private var isStopped = false
 
     var syncState: SyncState {
         queue.sync { _syncState }
@@ -34,57 +38,79 @@ class RpcBlockchain {
     }
 
     private func set(syncState: SyncState) {
-        let changed: Bool = queue.sync {
-            guard _syncState != syncState else {
-                return false
+        queue.sync {
+            guard !isStopped || syncState.notSynced else {
+                return
             }
 
-            _syncState = syncState
-            return true
+            _set(syncState: syncState)
+        }
+    }
+
+    /// Must be called on `queue`.
+    private func _set(syncState: SyncState) {
+        guard _syncState != syncState else {
+            return
         }
 
-        if changed {
+        _syncState = syncState
+
+        delegateQueue.async { [weak self] in
+            // The kit may have been stopped since; then only `.notSynced` is reported.
+            guard let self, syncState.notSynced || !queue.sync(execute: { self.isStopped }) else {
+                return
+            }
+
             delegate?.onUpdate(syncState: syncState)
         }
     }
 
     private func syncLastBlockHeight() {
-        let task = Task { [weak self, syncer] in
-            let lastBlockHeight = try await syncer.fetch(rpc: BlockNumberJsonRpc())
-            self?.onUpdate(lastBlockHeight: lastBlockHeight)
-        }
-
         queue.sync {
-            _ = task.store(in: &tasks)
+            guard !isStopped else {
+                return
+            }
+
+            Task { [weak self, syncer] in
+                let lastBlockHeight = try await syncer.fetch(rpc: BlockNumberJsonRpc())
+                self?.onUpdate(lastBlockHeight: lastBlockHeight)
+            }.store(in: &tasks)
         }
     }
 
     private func onUpdate(lastBlockHeight: Int) {
         // Overlapping requests can finish out of order; a lower height must not replace a newer one.
-        let accepted: Bool = queue.sync {
+        queue.sync {
+            guard !isStopped else {
+                return
+            }
+
             if let highWater = lastBlockHeightHighWater, lastBlockHeight < highWater {
-                return false
+                return
             }
 
             lastBlockHeightHighWater = lastBlockHeight
-            storage.save(lastBlockHeight: lastBlockHeight)
-            return true
-        }
 
-        if accepted {
-            delegate?.onUpdate(lastBlockHeight: lastBlockHeight)
-        }
-    }
+            do {
+                try storage.save(lastBlockHeight: lastBlockHeight)
+            } catch {
+                logger?.storageError(error, context: "Save last block height")
+            }
 
-    func onUpdate(accountState: AccountState) {
-        storage.save(accountState: accountState)
-        delegate?.onUpdate(accountState: accountState)
+            delegateQueue.async { [weak self] in
+                self?.delegate?.onUpdate(lastBlockHeight: lastBlockHeight)
+            }
+        }
     }
 
     /// Starts an account sync that supersedes any running one, or, with `onlyIfNotSynced`, starts one only when
     /// the state is `.notSynced` and none is running. Returns without starting when the condition is not met.
     private func startAccountSync(onlyIfNotSynced: Bool) {
         let start: (generation: Int, superseded: AnyTask?)? = queue.sync {
+            guard !isStopped else {
+                return nil
+            }
+
             if onlyIfNotSynced {
                 guard case .notSynced = _syncState, !accountSyncInFlight else {
                     return nil
@@ -131,6 +157,24 @@ class RpcBlockchain {
         }
     }
 
+    private func cancelSync(stop: Bool) {
+        let cancelled: (tasks: Set<AnyTask>, accountSyncTask: AnyTask?) = queue.sync {
+            if stop {
+                isStopped = true
+            }
+
+            let cancelled = (tasks: tasks, accountSyncTask: accountSyncTask)
+            tasks = Set()
+            accountSyncTask = nil
+            accountSyncInFlight = false
+            accountSyncGeneration += 1
+            return cancelled
+        }
+
+        cancelled.tasks.forEach { $0.cancel() }
+        cancelled.accountSyncTask?.cancel()
+    }
+
     private func finishAccountSync(generation: Int, result: Result<AccountState, Error>) {
         let newSyncState: SyncState
         var accountState: AccountState?
@@ -153,33 +197,27 @@ class RpcBlockchain {
         }
 
         // A superseded sync (after `refresh()`, a newer sync or a `.notReady` reset) must not apply its result.
-        let syncStateChanged: Bool? = queue.sync {
+        queue.sync {
             guard generation == accountSyncGeneration else {
-                return nil
+                return
             }
 
             accountSyncInFlight = false
             accountSyncTask = nil
 
             if let accountState {
-                storage.save(accountState: accountState)
+                do {
+                    try storage.save(accountState: accountState)
+                } catch {
+                    logger?.storageError(error, context: "Save account state")
+                }
+
+                delegateQueue.async { [weak self] in
+                    self?.delegate?.onUpdate(accountState: accountState)
+                }
             }
 
-            let changed = _syncState != newSyncState
-            _syncState = newSyncState
-            return changed
-        }
-
-        guard let syncStateChanged else {
-            return
-        }
-
-        if let accountState {
-            delegate?.onUpdate(accountState: accountState)
-        }
-
-        if syncStateChanged {
-            delegate?.onUpdate(syncState: newSyncState)
+            _set(syncState: newSyncState)
         }
     }
 }
@@ -194,18 +232,7 @@ extension RpcBlockchain: IRpcSyncerDelegate {
             syncAccountState()
             syncLastBlockHeight()
         case let .notReady(error):
-            let cancelled: (tasks: Set<AnyTask>, accountSyncTask: AnyTask?) = queue.sync {
-                let cancelled = (tasks: tasks, accountSyncTask: accountSyncTask)
-                tasks = Set()
-                accountSyncTask = nil
-                accountSyncInFlight = false
-                accountSyncGeneration += 1
-                return cancelled
-            }
-
-            cancelled.tasks.forEach { $0.cancel() }
-            cancelled.accountSyncTask?.cancel()
-
+            cancelSync(stop: false)
             set(syncState: .notSynced(error: error))
         }
     }
@@ -224,15 +251,24 @@ extension RpcBlockchain: IBlockchain, INonceProvider {
     }
 
     func start() {
+        queue.sync { isStopped = false }
+
         set(syncState: .syncing(progress: nil))
         syncer.start()
     }
 
     func stop() {
+        cancelSync(stop: true)
         syncer.stop()
+
+        // Not left to the syncer, whose last callback may have been overtaken by an earlier one.
+        set(syncState: .notSynced(error: Kit.SyncError.notStarted))
     }
 
     func refresh() {
+        // `refresh()` also starts a stopped syncer, see `.notReady` below.
+        queue.sync { isStopped = false }
+
         switch syncer.state {
         case .preparing:
             ()
@@ -249,11 +285,15 @@ extension RpcBlockchain: IBlockchain, INonceProvider {
     }
 
     var lastBlockHeight: Int? {
-        storage.lastBlockHeight
+        get throws {
+            try storage.lastBlockHeight
+        }
     }
 
     var accountState: AccountState? {
-        storage.accountState
+        get throws {
+            try storage.accountState
+        }
     }
 
     func nonce(defaultBlockParameter: DefaultBlockParameter) async throws -> Int {

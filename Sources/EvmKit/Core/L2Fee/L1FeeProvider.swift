@@ -14,6 +14,10 @@ public class L1FeeProvider {
 
 public extension L1FeeProvider {
     func l1Fee(gasPrice: GasPrice, gasLimit: Int, to: Address, value: BigUInt, data: Data) async throws -> BigUInt {
+        guard gasLimit >= 0 else {
+            throw Signer.SignError.invalidRawTransaction
+        }
+
         let rawTransaction = RawTransaction(gasPrice: gasPrice, gasLimit: gasLimit, to: to, value: value, data: data, nonce: 1)
         let encoded = TransactionBuilder.encode(rawTransaction: rawTransaction, signature: nil, chainId: evmKit.chain.id)
 

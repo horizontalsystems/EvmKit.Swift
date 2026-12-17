@@ -25,6 +25,6 @@ open class ContractMethodFactories {
         let methodId = Data(input.prefix(4))
         let erc20MethodFactory = factories[methodId]
 
-        return try? erc20MethodFactory?.createMethod(inputArguments: Data(input.suffix(from: 4)))
+        return try? erc20MethodFactory?.createMethod(inputArguments: Data(input.dropFirst(4)))
     }
 }

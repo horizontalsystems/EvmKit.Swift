@@ -104,11 +104,11 @@ extension EthereumAdapter {
     }
 
     func transactions(from hash: Data?, limit: Int?) -> [TransactionRecord] {
-        evmKit.transactions(tagQueries: [], fromHash: hash, limit: limit).compactMap { transactionRecord(fullTransaction: $0) }
+        ((try? evmKit.transactions(tagQueries: [], fromHash: hash, limit: limit)) ?? []).compactMap { transactionRecord(fullTransaction: $0) }
     }
 
     func transaction(hash: Data, interTransactionIndex _: Int) -> TransactionRecord? {
-        evmKit.transaction(hash: hash).map { transactionRecord(fullTransaction: $0) }
+        (try? evmKit.transaction(hash: hash)).map { transactionRecord(fullTransaction: $0) }
     }
 
     func estimatedGasLimit(to address: Address, value: Decimal, gasPrice: GasPrice) async throws -> Int {
