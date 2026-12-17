@@ -44,17 +44,28 @@ public class Event: Record {
     }
 
     public required init(row: Row) throws {
-        hash = row[Columns.hash]
-        blockNumber = row[Columns.blockNumber]
-        contractAddress = Address(raw: row[Columns.contractAddress])
-        from = Address(raw: row[Columns.from])
-        to = Address(raw: row[Columns.to])
-        value = row[Columns.value]
-        tokenName = row[Columns.tokenName]
-        tokenSymbol = row[Columns.tokenSymbol]
-        tokenDecimal = row[Columns.tokenDecimal]
+        hash = try row.required(Columns.hash)
+        blockNumber = try row.required(Columns.blockNumber)
+        contractAddress = try Address(raw: row.required(Columns.contractAddress))
+        from = try Address(raw: row.required(Columns.from))
+        to = try Address(raw: row.required(Columns.to))
+        value = try row.required(Columns.value)
+        tokenName = try row.required(Columns.tokenName)
+        tokenSymbol = try row.required(Columns.tokenSymbol)
+        tokenDecimal = try Self.tokenDecimal(row: row)
 
         try super.init(row: row)
+    }
+
+    /// The column has text affinity, so SQLite stores the number as text and `Int.fromDatabaseValue` does not accept it.
+    private static func tokenDecimal(row: Row) throws -> Int {
+        let string: String = try row.required(Columns.tokenDecimal)
+
+        guard let value = Int(string) else {
+            throw StorageError.invalidRow(column: Columns.tokenDecimal.name)
+        }
+
+        return value
     }
 
     override public func encode(to container: inout PersistenceContainer) throws {

@@ -22,8 +22,8 @@ class Eip20Balance: Record {
     }
 
     required init(row: Row) throws {
-        contractAddress = row[Columns.contractAddress]
-        value = row[Columns.value]
+        contractAddress = try row.required(Columns.contractAddress)
+        value = try row.optional(Columns.value)
 
         try super.init(row: row)
     }

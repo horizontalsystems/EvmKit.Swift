@@ -21,8 +21,8 @@ public class TransactionSyncerState: Record {
     }
 
     public required init(row: Row) throws {
-        syncerId = row[Columns.syncerId]
-        lastBlockNumber = row[Columns.lastBlockNumber]
+        syncerId = try row.required(Columns.syncerId)
+        lastBlockNumber = try row.required(Columns.lastBlockNumber)
 
         try super.init(row: row)
     }

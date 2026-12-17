@@ -2,20 +2,6 @@ import BigInt
 import Foundation
 
 enum RLP {
-    enum DecodeError: Error {
-        case emptyData
-        case invalidElementLength
-        case invalidListValue
-        case invalidIntValue
-        case invalidBigIntValue
-        case invalidStringValue
-    }
-
-    enum ElementType {
-        case string
-        case list
-    }
-
     static func encode(_ element: Any) -> Data {
         switch element {
         case let list as [Any]:
@@ -25,7 +11,8 @@ enum RLP {
             return encode(bigInt: bigInt)
 
         case let int as Int:
-            return encode(bigInt: BigUInt(int))
+            // Signing rejects negative values; here they must only not trap.
+            return encode(bigInt: BigUInt(max(int, 0)))
 
         case let data as Data:
             return encode(data: data)
@@ -38,97 +25,8 @@ enum RLP {
         }
     }
 
-    static func decode(input: Data) throws -> RLPElement {
-        guard input.count > 0 else {
-            throw DecodeError.emptyData
-        }
-
-        guard let (offset, dataLen, type) = decode_length(input) else {
-            throw DecodeError.invalidElementLength
-        }
-
-        var output: RLPElement
-
-        if type == .string {
-            output = RLPElement(type: .string, length: dataLen, lengthOfLengthBytes: offset, dataValue: input.subdata(in: offset ..< (offset + dataLen)), listValue: nil)
-        } else {
-            var value = [RLPElement]()
-
-            let listData = input.subdata(in: offset ..< (offset + dataLen))
-            var listDataOffset = 0
-
-            while listDataOffset < listData.count {
-                let element = try decode(input: Data(listData.suffix(from: listDataOffset)))
-
-                value.append(element)
-                listDataOffset += element.length + element.lengthOfLengthBytes
-            }
-
-            output = RLPElement(type: .list, length: dataLen, lengthOfLengthBytes: offset, dataValue: input.subdata(in: 0 ..< (offset + dataLen)), listValue: value)
-        }
-
-        return output
-    }
-
-    private static func decode_length(_ input: Data) -> (Int, Int, ElementType)? {
-        let length = input.count
-
-        guard input.count > 0 else {
-            return nil
-        }
-
-        let prefix = Int(input[0])
-
-        if prefix <= 0x7F {
-            return (0, 1, .string)
-
-        } else if prefix <= 0xB7, length > prefix - 0x80 {
-            return (1, prefix - 0x80, .string)
-
-        } else if prefix <= 0xBF, length > prefix - 0xB7,
-                  let len = to_integer(input.subdata(in: 1 ..< (1 + prefix - 0xB7))),
-                  length > prefix - 0xB7 + len
-        {
-            let lenOfStrLen = prefix - 0xB7
-            if let strLen = to_integer(input.subdata(in: 1 ..< (1 + lenOfStrLen))) {
-                return (1 + lenOfStrLen, strLen, .string)
-            }
-
-        } else if prefix <= 0xF7, length > prefix - 0xC0 {
-            let listLen = prefix - 0xC0
-            return (1, listLen, .list)
-
-        } else if prefix <= 0xFF, length > prefix - 0xF7,
-                  let len = to_integer(input.subdata(in: 1 ..< (1 + prefix - 0xF7))),
-                  length > prefix - 0xF7 + len
-        {
-            let lenOfListLen = prefix - 0xF7
-            if let listLen = to_integer(input.subdata(in: 1 ..< (1 + lenOfListLen))) {
-                return (1 + lenOfListLen, listLen, .list)
-            }
-        }
-
-        return nil
-    }
-
-    private static func to_integer(_ b: Data) -> Int? {
-        let length = b.count
-
-        guard length > 0 else {
-            return nil
-        }
-
-        if length == 1 {
-            return Int(b[0])
-        } else if let len = to_integer(b.subdata(in: 0 ..< (length - 1))) {
-            return Int(b[length - 1]) + len * 256
-        } else {
-            return nil
-        }
-    }
-
     private static func encode(data: Data) -> Data {
-        if data.count == 1, data[0] <= 0x7F {
+        if data.count == 1, let byte = data.first, byte <= 0x7F {
             return data
         }
 

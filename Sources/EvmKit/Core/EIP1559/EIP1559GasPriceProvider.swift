@@ -47,6 +47,16 @@ public class EIP1559GasPriceProvider {
         return sorted.count % 2 == 0 ? mean(sorted[middle - 1], sorted[middle]) : sorted[middle]
     }
 
+    private static func sum(_ a: Int, _ b: Int) throws -> Int {
+        let (sum, overflow) = a.addingReportingOverflow(b)
+
+        guard !overflow else {
+            throw FeeHistoryError.notAvailable
+        }
+
+        return sum
+    }
+
     /// `(a + b) / 2` without trapping: node-supplied values can be close to `Int.max` (or negative).
     private static func mean(_ a: Int, _ b: Int) -> Int {
         let (sum, overflow) = a.addingReportingOverflow(b)
@@ -72,6 +82,11 @@ public extension EIP1559GasPriceProvider {
     /// `.high` tip is the median of the 75th-percentile rewards (second column) over the blocks with a non-zero gas used ratio,
     /// never below the standard tip, and the standard tip when no block qualifies.
     static func gasPrice(baseFeePerGas: [Int], gasUsedRatio: [Double], reward: [[Int]], priority: Priority = .standard) throws -> GasPrice {
+        // A node can return any number: negative ones are rejected, and no sum or product below may trap on a large one.
+        guard baseFeePerGas.allSatisfy({ $0 >= 0 }), reward.allSatisfy({ $0.allSatisfy { $0 >= 0 } }) else {
+            throw FeeHistoryError.notAvailable
+        }
+
         let standardTips = reward.compactMap(\.first)
         let baseFee = baseFeePerGas.suffix(2).max()
 
@@ -79,7 +94,7 @@ public extension EIP1559GasPriceProvider {
             throw FeeHistoryError.notAvailable
         }
 
-        let standardTip = standardTips.reduce(0, +) / standardTips.count
+        let standardTip = try standardTips.reduce(0) { try sum($0, $1) } / standardTips.count
         var tip = standardTip
 
         if priority == .high {
@@ -92,7 +107,13 @@ public extension EIP1559GasPriceProvider {
             }
         }
 
-        let maxFeePerGas = (baseFee * GasPrice.eip1559SurchargeBasis / 100) + tip
+        let (surchargedBaseFee, overflow) = baseFee.multipliedReportingOverflow(by: GasPrice.eip1559SurchargeBasis)
+
+        guard !overflow else {
+            throw FeeHistoryError.notAvailable
+        }
+
+        let maxFeePerGas = try sum(surchargedBaseFee / 100, tip)
         return .eip1559(maxFeePerGas: maxFeePerGas, maxPriorityFeePerGas: tip)
     }
 }

@@ -12,34 +12,27 @@ public class ApiRpcSyncer {
     private let reachabilityManager: ReachabilityManager
     private let syncInterval: TimeInterval
     private var cancellables = Set<AnyCancellable>()
-    private var tasks = Set<AnyTask>()
 
-    private let isStartedLock = NSLock()
+    // Guards the three properties below. Never held while calling the delegate or cancelling tasks.
+    private let lock = NSLock()
     private var _isStarted = false
+    private var _state: SyncerState = .notReady(error: Kit.SyncError.notStarted)
+    private var tasks = Set<AnyTask>()
 
     // Written only on the main queue, where the timer is scheduled; deinit reads `timer` once to invalidate it there.
     private var timer: Timer?
     private var isInBackground = false
 
     private var isStarted: Bool {
-        get {
-            isStartedLock.lock()
-            defer { isStartedLock.unlock() }
-            return _isStarted
-        }
-        set {
-            isStartedLock.lock()
-            _isStarted = newValue
-            isStartedLock.unlock()
-        }
+        lock.lock()
+        defer { lock.unlock() }
+        return _isStarted
     }
 
-    public private(set) var state: SyncerState = .notReady(error: Kit.SyncError.notStarted) {
-        didSet {
-            if state != oldValue {
-                delegate?.didUpdate(state: state)
-            }
-        }
+    public var state: SyncerState {
+        lock.lock()
+        defer { lock.unlock() }
+        return _state
     }
 
     public init(rpcApiProvider: IRpcApiProvider, reachabilityManager: ReachabilityManager, syncInterval: TimeInterval) {
@@ -92,14 +85,25 @@ public class ApiRpcSyncer {
             return
         }
 
-        Task { [weak self, weak rpcApiProvider] in
+        let task = Task { [weak self, weak rpcApiProvider] in
             guard let rpcApiProvider else {
                 return
             }
 
             let lastBlockHeight = try await rpcApiProvider.fetch(rpc: BlockNumberJsonRpc())
             self?.delegate?.didUpdate(lastBlockHeight: lastBlockHeight)
-        }.store(in: &tasks)
+        }.erased()
+
+        lock.lock()
+        let stored = _isStarted
+        if stored {
+            tasks.insert(task)
+        }
+        lock.unlock()
+
+        if !stored {
+            task.cancel()
+        }
     }
 
     private func updateTimer() {
@@ -137,14 +141,20 @@ public class ApiRpcSyncer {
     }
 
     private func handleUpdate(reachable: Bool) {
-        guard isStarted else {
+        let newState: SyncerState = reachable ? .ready : .notReady(error: Kit.SyncError.noNetworkConnection)
+
+        // Checked together with the write, so a concurrent `stop()` is not overwritten.
+        lock.lock()
+        guard _isStarted else {
+            lock.unlock()
             return
         }
+        let changed = _state != newState
+        _state = newState
+        lock.unlock()
 
-        if reachable {
-            state = .ready
-        } else {
-            state = .notReady(error: Kit.SyncError.noNetworkConnection)
+        if changed {
+            delegate?.didUpdate(state: newState)
         }
 
         updateTimer()
@@ -157,18 +167,31 @@ extension ApiRpcSyncer: IRpcSyncer {
     }
 
     public func start() {
-        isStarted = true
+        lock.lock()
+        _isStarted = true
+        lock.unlock()
 
         handleUpdate(reachable: reachabilityManager.isReachable)
     }
 
     public func stop() {
-        isStarted = false
+        let newState: SyncerState = .notReady(error: Kit.SyncError.notStarted)
 
-        cancellables = Set()
+        // The reachability subscription stays, it is needed after the next `start()` and does nothing while stopped.
+        lock.lock()
+        _isStarted = false
+        let cancelledTasks = tasks
         tasks = Set()
+        let changed = _state != newState
+        _state = newState
+        lock.unlock()
 
-        state = .notReady(error: Kit.SyncError.notStarted)
+        cancelledTasks.forEach { $0.cancel() }
+
+        if changed {
+            delegate?.didUpdate(state: newState)
+        }
+
         updateTimer()
     }
 

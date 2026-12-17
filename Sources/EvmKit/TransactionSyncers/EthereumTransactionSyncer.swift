@@ -1,14 +1,26 @@
 import BigInt
+import HsToolKit
 
 class EthereumTransactionSyncer {
     private let syncerId = "ethereum-transaction-syncer"
 
     private let provider: ITransactionProvider
     private let storage: TransactionSyncerStateStorage
+    private let logger: Logger?
 
-    init(provider: ITransactionProvider, storage: TransactionSyncerStateStorage) {
+    init(provider: ITransactionProvider, storage: TransactionSyncerStateStorage, logger: Logger? = nil) {
         self.provider = provider
         self.storage = storage
+        self.logger = logger
+    }
+
+    private func lastBlockNumber() -> Int {
+        do {
+            return try storage.syncerState(syncerId: syncerId)?.lastBlockNumber ?? 0
+        } catch {
+            logger?.storageError(error, context: "Read ethereum transaction syncer state")
+            return 0
+        }
     }
 
     private func handle(providerTransactions: [ProviderTransaction]) {
@@ -17,17 +29,24 @@ class EthereumTransactionSyncer {
         }
 
         let syncerState = TransactionSyncerState(syncerId: syncerId, lastBlockNumber: maxBlockNumber)
-        try? storage.save(syncerState: syncerState)
+
+        do {
+            try storage.save(syncerState: syncerState)
+        } catch {
+            // The next sync fetches the same blocks again; throwing would drop the fetched transactions.
+            logger?.storageError(error, context: "Save ethereum transaction syncer state")
+        }
     }
 }
 
 extension EthereumTransactionSyncer: ITransactionSyncer {
     func transactions() async throws -> ([Transaction], Bool) {
-        let lastBlockNumber = (try? storage.syncerState(syncerId: syncerId))?.lastBlockNumber ?? 0
+        let lastBlockNumber = lastBlockNumber()
         let initial = lastBlockNumber == 0
 
         do {
-            let transactions = try await provider.transactions(startBlock: lastBlockNumber + 1)
+            let transactions = try await provider.transactions(startBlock: lastBlockNumber.nextBlockNumber)
+                .filter { $0.blockNumber >= 0 }
 
             handle(providerTransactions: transactions)
 

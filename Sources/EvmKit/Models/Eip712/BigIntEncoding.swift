@@ -8,33 +8,24 @@ import BigInt
 import Foundation
 
 extension BigInt {
-    /// Serializes the `BigInt` with the specified bit width.
+    /// Whether the number fits into a two's complement integer of `bits` bits.
+    func fitsSigned(bits: Int) -> Bool {
+        let significant = sign == .plus ? magnitude : magnitude - 1
+        return significant.bitWidth < bits
+    }
+
+    /// Serializes the `BigInt` as a two's complement number of `byteCount` bytes.
     ///
-    /// - Returns: the serialized data or `nil` if the number doesn't fit in the specified bit width.
-    func serialize(bitWidth: Int) -> Data? {
-        let valueData = twosComplement()
-        if valueData.count > bitWidth {
+    /// - Returns: the serialized data or `nil` if the number doesn't fit.
+    func serialize(byteCount: Int) -> Data? {
+        guard fitsSigned(bits: byteCount * 8) else {
             return nil
         }
 
-        var data = Data()
-        if sign == .plus {
-            data.append(Data(repeating: 0, count: bitWidth - valueData.count))
-        } else {
-            data.append(Data(repeating: 255, count: bitWidth - valueData.count))
-        }
-        data.append(valueData)
-        return data
-    }
+        // The complement may have leading zero bytes; `BigUInt.serialize` omits them, so they are restored by the padding.
+        let value = sign == .plus ? magnitude : (BigUInt(1) << (byteCount * 8)) - magnitude
+        let valueData = value.serialize()
 
-    /// Computes the two's complement for a `BigInt` with 256 bits
-    private func twosComplement() -> Data {
-        if sign == .plus {
-            return magnitude.serialize()
-        }
-
-        let serializedLength = magnitude.serialize().count
-        let max = BigUInt(1) << (serializedLength * 8)
-        return (max - magnitude).serialize()
+        return Data(repeating: 0, count: byteCount - valueData.count) + valueData
     }
 }

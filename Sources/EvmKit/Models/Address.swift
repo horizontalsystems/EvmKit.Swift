@@ -7,11 +7,8 @@ public struct Address {
     public let raw: Data
 
     public init(raw: Data) {
-        if raw.count == 32 {
-            self.raw = raw[12 ..< raw.count]
-        } else {
-            self.raw = raw
-        }
+        // Copied, so `raw` has indices from zero also for a slice.
+        self.raw = raw.count == 32 ? Data(raw.suffix(20)) : Data(raw)
     }
 
     public init(hex: String) throws {
@@ -39,7 +36,7 @@ extension Address {
     }
 
     private static func isCheckSumAddress(hex: String) throws {
-        let addressHash: String = Crypto.sha3(hex.lowercased().data(using: .ascii)!).hs.hex
+        let addressHash: String = Crypto.sha3(Data(hex.lowercased().utf8)).hs.hex
         for i in 0 ..< 40 {
             let hashSymbol = character(addressHash, i)
 
@@ -60,7 +57,8 @@ extension Address {
         guard hex.count == 40 else {
             throw ValidationError.invalidAddressLength
         }
-        let decimalDigits = CharacterSet.decimalDigits
+        // Not `CharacterSet.decimalDigits`, which also contains digits of other scripts.
+        let decimalDigits = CharacterSet(charactersIn: "0123456789")
         let lowerCasedHex = decimalDigits.union(CharacterSet(charactersIn: "abcdef"))
         let upperCasedHex = decimalDigits.union(CharacterSet(charactersIn: "ABCDEF"))
         let mixedHex = decimalDigits.union(CharacterSet(charactersIn: "abcdefABCDEF"))

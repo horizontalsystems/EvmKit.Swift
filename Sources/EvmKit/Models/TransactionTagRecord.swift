@@ -25,12 +25,12 @@ class TransactionTagRecord: Record {
     }
 
     required init(row: Row) throws {
-        transactionHash = row[Columns.transactionHash]
-        tag = TransactionTag(
-            type: row[Columns.type],
-            protocol: row[Columns.protocol],
-            contractAddress: row[Columns.contractAddress],
-            addresses: Self.split(row[Columns.addresses])
+        transactionHash = try row.required(Columns.transactionHash)
+        tag = try TransactionTag(
+            type: row.required(Columns.type),
+            protocol: row.optional(Columns.protocol),
+            contractAddress: row.optional(Columns.contractAddress),
+            addresses: Self.split(row.required(Columns.addresses))
         )
 
         try super.init(row: row)

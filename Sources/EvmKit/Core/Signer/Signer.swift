@@ -39,8 +39,8 @@ public extension Signer {
         try instance(privateKey: privateKey(seed: seed, chain: chain), chain: chain)
     }
 
-    static func instance(privateKey: Data, chain: Chain) -> Signer {
-        let address = address(privateKey: privateKey)
+    static func instance(privateKey: Data, chain: Chain) throws -> Signer {
+        let address = try address(privateKey: privateKey)
 
         let transactionSigner = TransactionSigner(chain: chain, privateKey: privateKey)
         let transactionBuilder = TransactionBuilder(chain: chain, address: address)
@@ -53,19 +53,31 @@ public extension Signer {
         try address(privateKey: privateKey(seed: seed, chain: chain))
     }
 
-    static func address(privateKey: Data) -> Address {
+    static func address(privateKey: Data) throws -> Address {
+        // libsecp256k1 aborts the process when the public key of an invalid private key is used.
+        try validate(privateKey: privateKey)
+
         let publicKey = Data(Crypto.publicKey(privateKey: privateKey, compressed: false).dropFirst())
         return Address(raw: Data(Crypto.sha3(publicKey).suffix(20)))
     }
 
     static func privateKey(string: String) throws -> Data {
-        guard let data = string.hs.hexData else {
+        let hex = string.hs.stripHexPrefix()
+
+        // Checked before the conversion, which ignores an odd last digit.
+        guard hex.utf8.allSatisfy(\.isHexDigit) else {
             throw PrivateKeyValidationError.invalidDataString
         }
 
-        guard data.count == 32 else {
+        guard hex.utf8.count == 64 else {
             throw PrivateKeyValidationError.invalidDataLength
         }
+
+        guard let data = hex.hs.hexData else {
+            throw PrivateKeyValidationError.invalidDataString
+        }
+
+        try validate(privateKey: data)
 
         return data
     }
@@ -76,9 +88,33 @@ public extension Signer {
     }
 }
 
+extension Signer {
+    /// The order of the secp256k1 group.
+    private static let curveOrder = BigUInt(words: [0xBFD2_5E8C_D036_4141, 0xBAAE_DCE6_AF48_A03B, 0xFFFF_FFFF_FFFF_FFFE, 0xFFFF_FFFF_FFFF_FFFF])
+
+    /// A private key is a 32-byte number from 1 to the curve order minus 1.
+    static func validate(privateKey: Data) throws {
+        guard privateKey.count == 32 else {
+            throw SignError.invalidPrivateKey
+        }
+
+        let value = BigUInt(Data(privateKey))
+
+        guard value > 0, value < curveOrder else {
+            throw SignError.invalidPrivateKey
+        }
+    }
+}
+
 public extension Signer {
     enum PrivateKeyValidationError: Error {
         case invalidDataString
         case invalidDataLength
+    }
+
+    enum SignError: Error {
+        case invalidPrivateKey
+        case invalidMessageLength
+        case invalidRawTransaction
     }
 }

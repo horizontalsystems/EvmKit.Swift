@@ -21,17 +21,57 @@ class WebSocketRpcSyncer {
 
     private let queue = DispatchQueue(label: "io.horizontal-systems.ethereum-kit.web-socket-rpc-syncer", qos: .userInitiated)
 
-    private(set) var state: SyncerState = .notReady(error: Kit.SyncError.notStarted) {
-        didSet {
-            if state != oldValue {
-                delegate?.didUpdate(state: state)
-            }
-        }
+    // Guards `_state` only. Not `queue`, which `send` blocks on and which the delegate may reach. Never held while calling the delegate.
+    private let stateLock = NSLock()
+    private var _state: SyncerState = .notReady(error: Kit.SyncError.notStarted)
+
+    var state: SyncerState {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return _state
     }
 
     private init(rpcSocket: IRpcWebSocket, logger: Logger? = nil) {
         self.rpcSocket = rpcSocket
         self.logger = logger
+    }
+
+    private func set(state newState: SyncerState) {
+        stateLock.lock()
+        let changed = _state != newState
+        _state = newState
+        stateLock.unlock()
+
+        if changed {
+            delegate?.didUpdate(state: newState)
+        }
+    }
+
+    /// Applies a state reported by the socket, unless the syncer is stopped. Checked together with the write, so a
+    /// concurrent `stop()` is not overwritten. Returns whether the state was accepted.
+    @discardableResult private func setUnlessStopped(state newState: SyncerState) -> Bool {
+        stateLock.lock()
+        guard !Self.isStopped(state: _state) else {
+            stateLock.unlock()
+            return false
+        }
+        let changed = _state != newState
+        _state = newState
+        stateLock.unlock()
+
+        if changed {
+            delegate?.didUpdate(state: newState)
+        }
+
+        return true
+    }
+
+    private static func isStopped(state: SyncerState) -> Bool {
+        if case let .notReady(error) = state, let syncError = error as? Kit.SyncError, syncError == .notStarted {
+            return true
+        }
+
+        return false
     }
 
     private var nextRpcId: Int {
@@ -49,6 +89,17 @@ class WebSocketRpcSyncer {
         return rpcId
     }
 
+    /// Fails every request in flight exactly once. Holds `self`, so the callers are resumed even if the syncer is released.
+    private func failRequests(error: Error) {
+        queue.async {
+            let handlers = self.rpcHandlers.values
+            self.rpcHandlers = [:]
+            self.subscriptionHandlers = [:]
+
+            handlers.forEach { $0.onError(error) }
+        }
+    }
+
     private func cancel(rpcId: Int) {
         queue.async {
             let handler = self.rpcHandlers.removeValue(forKey: rpcId)
@@ -57,9 +108,9 @@ class WebSocketRpcSyncer {
     }
 
     func send<T>(rpc: JsonRpc<T>, onSuccess: @escaping (T) -> Void, onError: @escaping (Error) -> Void) -> Int? {
-        queue.sync { [weak self] in
+        queue.sync {
             do {
-                return try self?._send(
+                return try _send(
                     rpc: rpc,
                     handler: RpcHandler(
                         onSuccess: { response in
@@ -115,27 +166,21 @@ class WebSocketRpcSyncer {
 
 extension WebSocketRpcSyncer: IRpcWebSocketDelegate {
     func didUpdate(socketState: WebSocketState) {
-        if case let .notReady(error) = state, let syncError = error as? Kit.SyncError, syncError == .notStarted {
+        guard !Self.isStopped(state: state) else {
             // do not react to web socket state if syncer was stopped
             return
         }
 
         switch socketState {
         case .connecting:
-            state = .preparing
+            setUnlessStopped(state: .preparing)
         case .connected:
-            state = .ready
-            subscribeToNewHeads()
-        case let .disconnected(error):
-            queue.async { [weak self] in
-                self?.rpcHandlers.values.forEach { handler in
-                    handler.onError(error)
-                }
-                self?.rpcHandlers = [:]
-                self?.subscriptionHandlers = [:]
+            if setUnlessStopped(state: .ready) {
+                subscribeToNewHeads()
             }
-
-            state = .notReady(error: error)
+        case let .disconnected(error):
+            failRequests(error: error)
+            setUnlessStopped(state: .notReady(error: error))
         }
     }
 
@@ -159,31 +204,29 @@ extension WebSocketRpcSyncer: IRpcSyncer {
     }
 
     func start() {
-        state = .preparing
+        set(state: .preparing)
 
         rpcSocket.start()
     }
 
     func stop() {
-        state = .notReady(error: Kit.SyncError.notStarted)
+        set(state: .notReady(error: Kit.SyncError.notStarted))
 
         rpcSocket.stop()
+
+        // The socket reports its disconnection later, when this syncer ignores it. Requests sent from now on fail at once,
+        // so this is the last cleanup needed.
+        failRequests(error: Kit.SyncError.notStarted)
     }
 
     func fetch<T>(rpc: JsonRpc<T>) async throws -> T {
         try Task.checkCancellation()
 
-        var rpcId: Int?
-
-        let onCancel = { [weak self] in
-            if let rpcId {
-                self?.cancel(rpcId: rpcId)
-            }
-        }
+        let request = CancellableRequest()
 
         return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { [weak self] continuation in
-                rpcId = self?.send(
+            try await withCheckedThrowingContinuation { continuation in
+                let rpcId = send(
                     rpc: rpc,
                     onSuccess: { value in
                         continuation.resume(returning: value)
@@ -192,9 +235,16 @@ extension WebSocketRpcSyncer: IRpcSyncer {
                         continuation.resume(throwing: error)
                     }
                 )
+
+                // Nil when sending failed, then `onError` has been called. The cancellation may have come before the id was known.
+                if let rpcId, request.isCancelled(settingRpcId: rpcId) {
+                    cancel(rpcId: rpcId)
+                }
             }
         } onCancel: {
-            onCancel()
+            if let rpcId = request.cancel() {
+                cancel(rpcId: rpcId)
+            }
         }
     }
 }
@@ -208,5 +258,31 @@ extension WebSocketRpcSyncer {
         rpcSocket.delegate = syncer
 
         return syncer
+    }
+}
+
+extension WebSocketRpcSyncer {
+    /// The id of a sent request and whether its task was cancelled, whichever comes first.
+    private final class CancellableRequest {
+        private let lock = NSLock()
+        private var rpcId: Int?
+        private var isCancelled = false
+
+        func isCancelled(settingRpcId rpcId: Int) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+
+            self.rpcId = rpcId
+            return isCancelled
+        }
+
+        /// Returns the id if the request has been sent.
+        func cancel() -> Int? {
+            lock.lock()
+            defer { lock.unlock() }
+
+            isCancelled = true
+            return rpcId
+        }
     }
 }

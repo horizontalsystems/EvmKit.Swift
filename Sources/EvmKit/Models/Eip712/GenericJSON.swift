@@ -75,7 +75,7 @@ extension JSON: CustomDebugStringConvertible {
         default:
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted]
-            return try! String(data: encoder.encode(self), encoding: .utf8)!
+            return (try? encoder.encode(self)).flatMap { String(data: $0, encoding: .utf8) } ?? "<invalid>"
         }
     }
 }

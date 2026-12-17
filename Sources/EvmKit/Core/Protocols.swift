@@ -11,8 +11,8 @@ protocol IBlockchain {
     func syncAccountState()
 
     var syncState: SyncState { get }
-    var lastBlockHeight: Int? { get }
-    var accountState: AccountState? { get }
+    var lastBlockHeight: Int? { get throws }
+    var accountState: AccountState? { get throws }
 
     func nonce(defaultBlockParameter: DefaultBlockParameter) async throws -> Int
     func send(rawTransaction: RawTransaction, signature: Signature) async throws -> Transaction
@@ -50,7 +50,7 @@ public protocol IMethodDecorator {
 }
 
 public protocol IEventDecorator {
-    func contractEventInstancesMap(transactions: [Transaction]) -> [Data: [ContractEventInstance]]
+    func contractEventInstancesMap(transactions: [Transaction]) throws -> [Data: [ContractEventInstance]]
     func contractEventInstances(logs: [TransactionLog]) -> [ContractEventInstance]
 }
 

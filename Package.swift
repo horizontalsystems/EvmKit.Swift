@@ -38,7 +38,11 @@ let package = Package(
         ),
         .testTarget(
             name: "EvmKitTests",
-            dependencies: ["EvmKit"]
+            dependencies: [
+                "EvmKit",
+                "BigInt",
+                .product(name: "GRDB", package: "GRDB.swift"),
+            ]
         ),
     ]
 )

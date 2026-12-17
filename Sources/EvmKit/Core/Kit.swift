@@ -37,7 +37,7 @@ public class Kit {
          transactionStorage: TransactionStorage, transactionSyncerStateStorage: TransactionSyncerStateStorage,
          state: EvmKitState = EvmKitState(), address: Address, chain: Chain, uniqueId: String,
          transactionProvider: ITransactionProvider, decorationManager: DecorationManager, eip20Storage: Eip20Storage,
-         logger: Logger)
+         logger: Logger) throws
     {
         self.blockchain = blockchain
         self.nonceProvider = nonceProvider
@@ -54,14 +54,19 @@ public class Kit {
         self.eip20Storage = eip20Storage
         self.logger = logger
 
-        state.accountState = blockchain.accountState
-        state.lastBlockHeight = blockchain.lastBlockHeight
+        try state.update(accountState: blockchain.accountState)
+        try state.update(lastBlockHeight: blockchain.lastBlockHeight)
 
         transactionManager.fullTransactionsPublisher
             .sink { [weak self] _ in
                 self?.blockchain.syncAccountState()
             }
             .store(in: &cancellables)
+    }
+
+    deinit {
+        // The running sync holds its manager and the storages until it finishes.
+        transactionSyncManager.stop()
     }
 }
 
@@ -115,6 +120,7 @@ public extension Kit {
 
     func stop() {
         blockchain.stop()
+        transactionSyncManager.stop()
     }
 
     func refresh() {
@@ -130,24 +136,24 @@ public extension Kit {
         transactionManager.fullTransactionsPublisher(tagQueries: tagQueries)
     }
 
-    func transactions(tagQueries: [TransactionTagQuery], fromHash: Data? = nil, limit: Int? = nil) -> [FullTransaction] {
-        transactionManager.fullTransactions(tagQueries: tagQueries, fromHash: fromHash, limit: limit)
+    func transactions(tagQueries: [TransactionTagQuery], fromHash: Data? = nil, limit: Int? = nil) throws -> [FullTransaction] {
+        try transactionManager.fullTransactions(tagQueries: tagQueries, fromHash: fromHash, limit: limit)
     }
 
-    func allTransactionsAfter(transactionHash: Data? = nil) -> [FullTransaction] {
-        transactionManager.fullTransactionsAfter(transactionHash: transactionHash)
+    func allTransactionsAfter(transactionHash: Data? = nil) throws -> [FullTransaction] {
+        try transactionManager.fullTransactionsAfter(transactionHash: transactionHash)
     }
 
-    func pendingTransactions(tagQueries: [TransactionTagQuery]) -> [FullTransaction] {
-        transactionManager.pendingFullTransactions(tagQueries: tagQueries)
+    func pendingTransactions(tagQueries: [TransactionTagQuery]) throws -> [FullTransaction] {
+        try transactionManager.pendingFullTransactions(tagQueries: tagQueries)
     }
 
-    func transaction(hash: Data) -> FullTransaction? {
-        transactionManager.fullTransaction(hash: hash)
+    func transaction(hash: Data) throws -> FullTransaction? {
+        try transactionManager.fullTransaction(hash: hash)
     }
 
-    func fullTransactions(byHashes hashes: [Data]) -> [FullTransaction] {
-        transactionManager.fullTransactions(byHashes: hashes)
+    func fullTransactions(byHashes hashes: [Data]) throws -> [FullTransaction] {
+        try transactionManager.fullTransactions(byHashes: hashes)
     }
 
     func fetchRawTransaction(transactionData: TransactionData, gasPrice: GasPrice, gasLimit: Int, nonce: Int? = nil) async throws -> RawTransaction {
@@ -170,14 +176,13 @@ public extension Kit {
         try await nonceProvider.nonce(defaultBlockParameter: defaultBlockParameter)
     }
 
-    func tagTokens() -> [TagToken] {
-        transactionManager.tagTokens()
+    func tagTokens() throws -> [TagToken] {
+        try transactionManager.tagTokens()
     }
 
     func send(rawTransaction: RawTransaction, signature: Signature) async throws -> FullTransaction {
         let transaction = try await blockchain.send(rawTransaction: rawTransaction, signature: signature)
-        let fullTransactions = transactionManager.handle(transactions: [transaction])
-        return fullTransactions[0]
+        return transactionManager.handleSent(transaction: transaction)
     }
 
     var debugInfo: String {
@@ -229,7 +234,7 @@ public extension Kit {
     }
 
     var ethereumSyncer: ITransactionSyncer {
-        EthereumTransactionSyncer(provider: transactionProvider, storage: transactionSyncerStateStorage)
+        EthereumTransactionSyncer(provider: transactionProvider, storage: transactionSyncerStateStorage, logger: logger)
     }
 
     var internalSyncer: ITransactionSyncer {
@@ -276,22 +281,19 @@ public extension Kit {
 
 extension Kit: IBlockchainDelegate {
     func onUpdate(lastBlockHeight: Int) {
-        guard state.lastBlockHeight != lastBlockHeight else {
+        guard state.update(lastBlockHeight: lastBlockHeight) else {
             return
         }
-
-        state.lastBlockHeight = lastBlockHeight
 
         lastBlockHeightSubject.send(lastBlockHeight)
         transactionSyncManager.syncOnNewBlock()
     }
 
     func onUpdate(accountState: AccountState) {
-        guard state.accountState != accountState else {
+        guard state.update(accountState: accountState) else {
             return
         }
 
-        state.accountState = accountState
         accountStateSubject.send(accountState)
     }
 
@@ -340,8 +342,8 @@ extension Kit {
         let transactionSyncerStateStorage = try TransactionSyncerStateStorage(databaseDirectoryUrl: dataDirectoryUrl(), databaseFileName: "transaction-syncer-states-\(uniqueId)")
 
         let decorationManager = DecorationManager(userAddress: address, storage: transactionStorage)
-        let transactionManager = TransactionManager(userAddress: address, storage: transactionStorage, decorationManager: decorationManager, blockchain: blockchain, transactionProvider: transactionProvider)
-        let transactionSyncManager = TransactionSyncManager(transactionManager: transactionManager)
+        let transactionManager = TransactionManager(userAddress: address, storage: transactionStorage, decorationManager: decorationManager, blockchain: blockchain, transactionProvider: transactionProvider, logger: logger)
+        let transactionSyncManager = TransactionSyncManager(transactionManager: transactionManager, logger: logger)
 
         // Transaction syncers are not added here; each consumer composes its own set,
         // e.g. evmKit.set(syncers: [evmKit.ethereumSyncer, evmKit.internalSyncer, ...]).
@@ -351,7 +353,7 @@ extension Kit {
 
         let eip20Storage = try Eip20Storage(databaseDirectoryUrl: dataDirectoryUrl(), databaseFileName: "eip20-\(uniqueId)")
 
-        let kit = Kit(
+        let kit = try Kit(
             blockchain: blockchain, nonceProvider: nonceProvider, transactionManager: transactionManager, transactionSyncManager: transactionSyncManager,
             transactionStorage: transactionStorage, transactionSyncerStateStorage: transactionSyncerStateStorage,
             address: address, chain: chain, uniqueId: uniqueId, transactionProvider: transactionProvider, decorationManager: decorationManager,

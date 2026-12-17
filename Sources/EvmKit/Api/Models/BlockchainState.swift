@@ -20,7 +20,7 @@ class BlockchainState: Record {
     }
 
     required init(row: Row) throws {
-        lastBlockHeight = row[Columns.lastBlockHeight]
+        lastBlockHeight = try row.optional(Columns.lastBlockHeight)
 
         try super.init(row: row)
     }

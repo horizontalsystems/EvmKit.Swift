@@ -67,24 +67,22 @@ public class Transaction: Record {
     }
 
     required init(row: Row) throws {
-        hash = row[Columns.hash]
-        timestamp = row[Columns.timestamp]
-        isFailed = row[Columns.isFailed]
-        blockNumber = row[Columns.blockNumber]
-        transactionIndex = row[Columns.transactionIndex]
-        let fromRow: Data? = row[Columns.from]
-        from = fromRow.map { Address(raw: $0) }
-        let toRow: Data? = row[Columns.to]
-        to = toRow.map { Address(raw: $0) }
-        value = row[Columns.value]
-        input = row[Columns.input]
-        nonce = row[Columns.nonce]
-        gasPrice = row[Columns.gasPrice]
-        maxFeePerGas = row[Columns.maxFeePerGas]
-        maxPriorityFeePerGas = row[Columns.maxPriorityFeePerGas]
-        gasLimit = row[Columns.gasLimit]
-        gasUsed = row[Columns.gasUsed]
-        replacedWith = row[Columns.replacedWith]
+        hash = try row.required(Columns.hash)
+        timestamp = try row.required(Columns.timestamp)
+        isFailed = try row.required(Columns.isFailed)
+        blockNumber = try row.optional(Columns.blockNumber)
+        transactionIndex = try row.optional(Columns.transactionIndex)
+        from = try row.optional(Columns.from).map { Address(raw: $0) }
+        to = try row.optional(Columns.to).map { Address(raw: $0) }
+        value = try row.optional(Columns.value)
+        input = try row.optional(Columns.input)
+        nonce = try row.optional(Columns.nonce)
+        gasPrice = try row.optional(Columns.gasPrice)
+        maxFeePerGas = try row.optional(Columns.maxFeePerGas)
+        maxPriorityFeePerGas = try row.optional(Columns.maxPriorityFeePerGas)
+        gasLimit = try row.optional(Columns.gasLimit)
+        gasUsed = try row.optional(Columns.gasUsed)
+        replacedWith = try row.optional(Columns.replacedWith)
 
         try super.init(row: row)
     }

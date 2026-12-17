@@ -7,11 +7,11 @@ public protocol IRpcApiProvider: AnyObject {
 }
 
 protocol IApiStorage {
-    var lastBlockHeight: Int? { get }
-    func save(lastBlockHeight: Int)
+    var lastBlockHeight: Int? { get throws }
+    func save(lastBlockHeight: Int) throws
 
-    var accountState: AccountState? { get }
-    func save(accountState: AccountState)
+    var accountState: AccountState? { get throws }
+    func save(accountState: AccountState) throws
 }
 
 public protocol IRpcSyncer: AnyObject {

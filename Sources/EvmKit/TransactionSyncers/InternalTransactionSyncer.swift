@@ -9,7 +9,7 @@ class InternalTransactionSyncer {
         self.storage = storage
     }
 
-    private func handle(transactions: [ProviderInternalTransaction]) {
+    private func handle(transactions: [ProviderInternalTransaction]) throws {
         guard !transactions.isEmpty else {
             return
         }
@@ -25,32 +25,36 @@ class InternalTransactionSyncer {
             )
         }
 
-        storage.save(internalTransactions: internalTransactions)
+        try storage.save(internalTransactions: internalTransactions)
     }
 }
 
 extension InternalTransactionSyncer: ITransactionSyncer {
     func transactions() async throws -> ([Transaction], Bool) {
-        let lastBlockNumber = storage.lastInternalTransaction()?.blockNumber ?? 0
+        let lastBlockNumber = try storage.lastInternalTransaction()?.blockNumber ?? 0
         let initial = lastBlockNumber == 0
 
+        let transactions: [ProviderInternalTransaction]
+
         do {
-            let transactions = try await provider.internalTransactions(startBlock: lastBlockNumber + 1)
-
-            handle(transactions: transactions)
-
-            let array = transactions.map { tx in
-                Transaction(
-                    hash: tx.hash,
-                    timestamp: tx.timestamp,
-                    isFailed: false,
-                    blockNumber: tx.blockNumber
-                )
-            }
-
-            return (array, initial)
+            transactions = try await provider.internalTransactions(startBlock: lastBlockNumber.nextBlockNumber)
+                .filter { $0.blockNumber >= 0 }
         } catch {
             return ([], initial)
         }
+
+        // Outside the provider's `catch`, so a failed write is reported as a failed sync.
+        try handle(transactions: transactions)
+
+        let array = transactions.map { tx in
+            Transaction(
+                hash: tx.hash,
+                timestamp: tx.timestamp,
+                isFailed: false,
+                blockNumber: tx.blockNumber
+            )
+        }
+
+        return (array, initial)
     }
 }

@@ -35,12 +35,12 @@ public class InternalTransaction: Record {
     }
 
     required init(row: Row) throws {
-        hash = row[Columns.hash]
-        blockNumber = row[Columns.blockNumber]
-        from = Address(raw: row[Columns.from])
-        to = Address(raw: row[Columns.to])
-        value = row[Columns.value]
-        traceId = row[Columns.traceId]
+        hash = try row.required(Columns.hash)
+        blockNumber = try row.required(Columns.blockNumber)
+        from = try Address(raw: row.required(Columns.from))
+        to = try Address(raw: row.required(Columns.to))
+        value = try row.required(Columns.value)
+        traceId = try row.required(Columns.traceId)
 
         try super.init(row: row)
     }
