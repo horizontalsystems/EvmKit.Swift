@@ -37,7 +37,7 @@ public class Kit {
          transactionStorage: TransactionStorage, transactionSyncerStateStorage: TransactionSyncerStateStorage,
          state: EvmKitState = EvmKitState(), address: Address, chain: Chain, uniqueId: String,
          transactionProvider: ITransactionProvider, decorationManager: DecorationManager, eip20Storage: Eip20Storage,
-         logger: Logger) throws
+         logger: Logger)
     {
         self.blockchain = blockchain
         self.nonceProvider = nonceProvider
@@ -54,8 +54,18 @@ public class Kit {
         self.eip20Storage = eip20Storage
         self.logger = logger
 
-        try state.update(accountState: blockchain.accountState)
-        try state.update(lastBlockHeight: blockchain.lastBlockHeight)
+        // The cached values are replaced by the next sync, so the kit starts without them if they cannot be read.
+        do {
+            try state.update(accountState: blockchain.accountState)
+        } catch {
+            logger.error("Can't read account state: \(type(of: error))")
+        }
+
+        do {
+            try state.update(lastBlockHeight: blockchain.lastBlockHeight)
+        } catch {
+            logger.error("Can't read last block height: \(type(of: error))")
+        }
 
         transactionManager.fullTransactionsPublisher
             .sink { [weak self] _ in
@@ -338,7 +348,7 @@ extension Kit {
         let storage: IApiStorage = try ApiStorage(databaseDirectoryUrl: dataDirectoryUrl(), databaseFileName: "api-\(uniqueId)")
         let blockchain = RpcBlockchain.instance(address: address, storage: storage, syncer: syncer, transactionBuilder: transactionBuilder, logger: logger)
 
-        let transactionStorage = try TransactionStorage(databaseDirectoryUrl: dataDirectoryUrl(), databaseFileName: "transactions-\(uniqueId)")
+        let transactionStorage = try TransactionStorage(databaseDirectoryUrl: dataDirectoryUrl(), databaseFileName: "transactions-\(uniqueId)", logger: logger)
         let transactionSyncerStateStorage = try TransactionSyncerStateStorage(databaseDirectoryUrl: dataDirectoryUrl(), databaseFileName: "transaction-syncer-states-\(uniqueId)")
 
         let decorationManager = DecorationManager(userAddress: address, storage: transactionStorage)
@@ -351,9 +361,9 @@ extension Kit {
         let nonceProvider = NonceProvider()
         nonceProvider.add(provider: blockchain)
 
-        let eip20Storage = try Eip20Storage(databaseDirectoryUrl: dataDirectoryUrl(), databaseFileName: "eip20-\(uniqueId)")
+        let eip20Storage = try Eip20Storage(databaseDirectoryUrl: dataDirectoryUrl(), databaseFileName: "eip20-\(uniqueId)", logger: logger)
 
-        let kit = try Kit(
+        let kit = Kit(
             blockchain: blockchain, nonceProvider: nonceProvider, transactionManager: transactionManager, transactionSyncManager: transactionSyncManager,
             transactionStorage: transactionStorage, transactionSyncerStateStorage: transactionSyncerStateStorage,
             address: address, chain: chain, uniqueId: uniqueId, transactionProvider: transactionProvider, decorationManager: decorationManager,

@@ -1,10 +1,14 @@
 import Foundation
 import GRDB
+import HsToolKit
 
 public class TransactionStorage {
     private let dbPool: DatabasePool
+    private let logger: Logger?
 
-    public init(databaseDirectoryUrl: URL, databaseFileName: String) throws {
+    public init(databaseDirectoryUrl: URL, databaseFileName: String, logger: Logger? = nil) throws {
+        self.logger = logger
+
         let databaseURL = databaseDirectoryUrl.appendingPathComponent("\(databaseFileName).sqlite")
 
         dbPool = try .evmKitPool(path: databaseURL.path)
@@ -149,9 +153,7 @@ extension TransactionStorage {
     func transactions(hashes: [Data]) throws -> [Transaction] {
         try dbPool.read { db in
             try StorageChunk.chunks(hashes: hashes).flatMap { chunk in
-                try Transaction
-                    .filter(chunk.contains(Transaction.Columns.hash))
-                    .fetchAll(db)
+                try StorageRecords.decode(Row.fetchAll(db, Transaction.filter(chunk.contains(Transaction.Columns.hash))), logger: logger) as [Transaction]
             }
         }
     }
@@ -223,11 +225,6 @@ extension TransactionStorage {
                 whereConditions.append(fromCondition)
             }
 
-            var limitClause = ""
-            if let limit {
-                limitClause += "LIMIT \(limit)"
-            }
-
             let orderClause = """
             ORDER BY \(Transaction.databaseTableName).\(Transaction.Columns.timestamp.name) DESC,
             \(Transaction.databaseTableName).\(Transaction.Columns.transactionIndex.name) DESC,
@@ -242,13 +239,11 @@ extension TransactionStorage {
             \(joinClause)
             \(whereClause)
             \(orderClause)
-            \(limitClause)
             """
 
-            let rows = try Row.fetchAll(db.makeStatement(sql: sql), arguments: StatementArguments(arguments))
-            return try rows.map { row -> Transaction in
-                try Transaction(row: row)
-            }
+            // Without a SQL `LIMIT`: rows are decoded until `limit` of them can be read.
+            let cursor = try Row.fetchCursor(db.makeStatement(sql: sql), arguments: StatementArguments(arguments))
+            return try StorageRecords.decode(cursor, limit: limit, logger: logger)
         }
     }
 
@@ -287,7 +282,7 @@ extension TransactionStorage {
                 transactions = transactions.filter(sql: fromCondition, arguments: StatementArguments(arguments))
             }
 
-            return try transactions.fetchAll(db)
+            return try StorageRecords.decode(Row.fetchAll(db, transactions), logger: logger)
         }
     }
 
@@ -301,9 +296,7 @@ extension TransactionStorage {
 
     func pendingTransactions() throws -> [Transaction] {
         try dbPool.read { db in
-            try Transaction
-                .filter(Transaction.Columns.blockNumber == nil && Transaction.Columns.isFailed == false)
-                .fetchAll(db)
+            try StorageRecords.decode(Row.fetchAll(db, Transaction.filter(Transaction.Columns.blockNumber == nil && Transaction.Columns.isFailed == false)), logger: logger)
         }
     }
 
@@ -357,41 +350,40 @@ extension TransactionStorage {
             """
 
             let rows = try Row.fetchAll(db.makeStatement(sql: sql), arguments: StatementArguments(arguments))
-            return try rows.map { row -> Transaction in
-                try Transaction(row: row)
-            }
+            return StorageRecords.decode(rows, logger: logger)
         }
     }
 
     func nonPendingTransactions(from: Address, nonces: [Int]) throws -> [Transaction] {
         try dbPool.read { db in
-            try Transaction
+            let request = Transaction
                 .filter(Transaction.Columns.from == from.raw && Transaction.Columns.blockNumber != nil && nonces.contains(Transaction.Columns.nonce))
-                .fetchAll(db)
+
+            return try StorageRecords.decode(Row.fetchAll(db, request), logger: logger)
         }
     }
 
+    /// A block number of another type is ignored, as in `Eip20Storage.lastEvent`.
     public func lastInternalTransaction() throws -> InternalTransaction? {
         try dbPool.read { db in
-            try InternalTransaction
-                .filter(InternalTransaction.Columns.blockNumber != nil)
-                .order(Transaction.Columns.blockNumber.desc)
-                .fetchOne(db)
+            let request = InternalTransaction
+                .filter(sql: "typeof(\(InternalTransaction.Columns.blockNumber.name)) = 'integer'")
+                .order(InternalTransaction.Columns.blockNumber.desc)
+
+            return try StorageRecords.first(Row.fetchCursor(db, request), logger: logger)
         }
     }
 
     public func internalTransactions() throws -> [InternalTransaction] {
         try dbPool.read { db in
-            try InternalTransaction.fetchAll(db)
+            try StorageRecords.decode(Row.fetchAll(db, InternalTransaction.all()), logger: logger)
         }
     }
 
     public func internalTransactions(hashes: [Data]) throws -> [InternalTransaction] {
         try dbPool.read { db in
             try StorageChunk.chunks(hashes: hashes).flatMap { chunk in
-                try InternalTransaction
-                    .filter(chunk.contains(InternalTransaction.Columns.hash))
-                    .fetchAll(db)
+                try StorageRecords.decode(Row.fetchAll(db, InternalTransaction.filter(chunk.contains(InternalTransaction.Columns.hash))), logger: logger) as [InternalTransaction]
             }
         }
     }
@@ -412,12 +404,25 @@ extension TransactionStorage {
                 .distinct()
             let rows = try Row.fetchAll(db, request)
 
-            return try rows.map { row in
-                try TagToken(
-                    protocol: row.required(TransactionTagRecord.Columns.protocol),
-                    contractAddress: row.optional(TransactionTagRecord.Columns.contractAddress)
-                )
+            var tagTokens = [TagToken]()
+            var skippedCount = 0
+
+            for row in rows {
+                do {
+                    try tagTokens.append(TagToken(
+                        protocol: row.required(TransactionTagRecord.Columns.protocol),
+                        contractAddress: row.optional(TransactionTagRecord.Columns.contractAddress)
+                    ))
+                } catch {
+                    skippedCount += 1
+                }
             }
+
+            if skippedCount > 0 {
+                logger?.error("Skipped \(skippedCount) unreadable tag tokens")
+            }
+
+            return tagTokens
         }
     }
 

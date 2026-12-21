@@ -1,11 +1,15 @@
 import BigInt
 import Foundation
 import GRDB
+import HsToolKit
 
 public class Eip20Storage {
     private let dbPool: DatabasePool
+    private let logger: Logger?
 
-    init(databaseDirectoryUrl: URL, databaseFileName: String) throws {
+    init(databaseDirectoryUrl: URL, databaseFileName: String, logger: Logger? = nil) throws {
+        self.logger = logger
+
         let databaseURL = databaseDirectoryUrl.appendingPathComponent("\(databaseFileName).sqlite")
 
         dbPool = try .evmKitPool(path: databaseURL.path)
@@ -65,24 +69,28 @@ public extension Eip20Storage {
         }
     }
 
+    /// The event with the highest block number. A block number of another type is ignored: SQLite sorts text above any
+    /// integer, so such a row would be returned every time.
     func lastEvent() throws -> Event? {
         try dbPool.read { db in
-            try Event.order(Event.Columns.blockNumber.desc).fetchOne(db)
+            let request = Event
+                .filter(sql: "typeof(\(Event.Columns.blockNumber.name)) = 'integer'")
+                .order(Event.Columns.blockNumber.desc)
+
+            return try StorageRecords.first(Row.fetchCursor(db, request), logger: logger)
         }
     }
 
     func events() throws -> [Event] {
         try dbPool.read { db in
-            try Event.fetchAll(db)
+            try StorageRecords.decode(Row.fetchAll(db, Event.all()), logger: logger)
         }
     }
 
     func events(hashes: [Data]) throws -> [Event] {
         try dbPool.read { db in
             try StorageChunk.chunks(hashes: hashes).flatMap { chunk in
-                try Event
-                    .filter(chunk.contains(Event.Columns.hash))
-                    .fetchAll(db)
+                try StorageRecords.decode(Row.fetchAll(db, Event.filter(chunk.contains(Event.Columns.hash))), logger: logger) as [Event]
             }
         }
     }

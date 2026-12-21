@@ -45,6 +45,70 @@ extension Row {
     }
 }
 
+/// Reads that skip a row that cannot be decoded. Rows are not replaced by a sync once it has passed them, so a read that
+/// failed on one would fail on every attempt, and keep a whole list or a sync cursor unavailable.
+enum StorageRecords {
+    static func decode<T: FetchableRecord>(_ rows: [Row], logger: Logger?) -> [T] {
+        var records = [T]()
+        var skippedCount = 0
+        var lastError: Error?
+
+        for row in rows {
+            do {
+                try records.append(T(row: row))
+            } catch {
+                skippedCount += 1
+                lastError = error
+            }
+        }
+
+        if skippedCount > 0, let lastError {
+            logger?.error("Skipped \(skippedCount) unreadable \(T.self) rows: \(type(of: lastError))")
+        }
+
+        return records
+    }
+
+    /// The first row that can be decoded.
+    static func first<T: FetchableRecord>(_ cursor: RowCursor, logger: Logger?) throws -> T? {
+        try decode(cursor, limit: 1, logger: logger).first
+    }
+
+    /// Up to `limit` records that can be decoded. The limit is applied here and not in SQL, so a skipped row does not make
+    /// a page shorter: a short page is read as the end of a list.
+    static func decode<T: FetchableRecord>(_ cursor: RowCursor, limit: Int?, logger: Logger?) throws -> [T] {
+        var records = [T]()
+        var skippedCount = 0
+        var lastError: Error?
+
+        defer {
+            if skippedCount > 0, let lastError {
+                logger?.error("Skipped \(skippedCount) unreadable \(T.self) rows: \(type(of: lastError))")
+            }
+        }
+
+        if let limit, limit <= 0 {
+            return records
+        }
+
+        while let row = try cursor.next() {
+            do {
+                try records.append(T(row: row))
+            } catch {
+                skippedCount += 1
+                lastError = error
+                continue
+            }
+
+            if let limit, records.count >= limit {
+                break
+            }
+        }
+
+        return records
+    }
+}
+
 enum StorageChunk {
     /// The lowest limit of variables in one SQLite statement among the supported systems.
     private static let maxVariablesCount = 999

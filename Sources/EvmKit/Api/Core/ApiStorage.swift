@@ -54,7 +54,8 @@ extension ApiStorage: IApiStorage {
 
     func save(lastBlockHeight: Int) throws {
         try dbPool.write { db in
-            let state = try BlockchainState.fetchOne(db) ?? BlockchainState()
+            // Not read first: the row has no other value, and an unreadable one is replaced.
+            let state = BlockchainState()
             state.lastBlockHeight = lastBlockHeight
             try state.insert(db)
         }
