@@ -1,7 +1,7 @@
 import Alamofire
 @testable import EvmKit
 import Foundation
-import HsToolKit
+@testable import HsToolKit
 import XCTest
 
 final class RpcErrorClassifierTests: XCTestCase {
@@ -74,6 +74,23 @@ final class RpcErrorClassifierTests: XCTestCase {
     func testStatus429WithErrorBodyIsRateLimited() {
         let json = errorResponseJson(code: -32603, message: "internal error")
         XCTAssertEqual(RpcErrorClassifier.classify(statusCode: 429, json: json), .nodeFault(.rateLimited))
+        XCTAssertEqual(RpcErrorClassifier.classify(statusCode: 429, json: json, isSafeToResend: false), .nodeFault(.rateLimited))
+    }
+
+    func testStatus429WithRejectionBodyFollowsSafety() {
+        let json = errorResponseJson(code: -32000, message: "insufficient funds for gas * price + value")
+        XCTAssertEqual(RpcErrorClassifier.classify(statusCode: 429, json: json), .nodeFault(.rateLimited))
+        XCTAssertEqual(RpcErrorClassifier.classify(statusCode: 429, json: json, isSafeToResend: false), .requestError)
+    }
+
+    func testTimeouts() {
+        for statusCode in [408, 504, 522, 524] {
+            XCTAssertTrue(RpcErrorClassifier.isTimeout(NetworkManager.ResponseError(statusCode: statusCode, json: nil, rawData: nil)))
+        }
+
+        for statusCode in [429, 521, 525] {
+            XCTAssertFalse(RpcErrorClassifier.isTimeout(NetworkManager.ResponseError(statusCode: statusCode, json: nil, rawData: nil)))
+        }
     }
 
     func testStatus5xxIsAmbiguous() {

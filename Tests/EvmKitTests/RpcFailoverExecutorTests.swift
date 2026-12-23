@@ -466,6 +466,7 @@ final class RpcFailoverExecutorTests: XCTestCase {
         let rateLimit = Self.error(code: 429, message: "Too Many Requests")
         let cases: [(first: Result<Any, Error>, isMixed: Bool)] = [
             (first: .failure(URLError(.timedOut)), isMixed: true),
+            (first: .failure(NetworkManager.ResponseError(statusCode: 504, json: nil, rawData: nil)), isMixed: true),
             (first: .success(rateLimit), isMixed: false),
         ]
 
@@ -487,7 +488,7 @@ final class RpcFailoverExecutorTests: XCTestCase {
             }
 
             XCTAssertEqual(recorder.hasOtherThanRateLimit, isMixed)
-            // The other fault of the mixed case is a timeout.
+            // The other fault of the mixed cases is a timeout.
             XCTAssertEqual(recorder.hasTimeout, isMixed)
 
             // A later rate limit of the same node replaces its fault, but the timeout is remembered.
@@ -604,41 +605,28 @@ final class RpcFailoverExecutorTests: XCTestCase {
         XCTAssertEqual(transport.calls.map(\.node.url), [node1.url])
     }
 
-    func testBroadcastRejectionBehindRateLimitIsThrownWhenNextNodeFails() async {
-        let transport = FakeTransport([
-            node1.url: [.failure(Self.rateLimitedRejection)],
-            node2.url: [.failure(URLError(.cannotConnectToHost))],
-        ])
+    func testBroadcastRejectionBehindRateLimitIsThrownAtOnce() async {
+        for (code, message) in [(-32000, "insufficient funds for gas * price + value"), (-32602, "invalid params")] {
+            let transport = FakeTransport([
+                node1.url: [.failure(Self.rateLimitedError(code: code, message: message))],
+                node2.url: [.success(Self.result("0xabcd"))],
+            ])
 
-        do {
-            _ = try await executor(nodes: [node1, node2], transport: transport).execute(rpc: SendRawTransactionJsonRpc(signedTransaction: Data([1])), parameters: [:])
-            XCTFail("Expected an error")
-        } catch {
-            XCTAssertEqual((error as? NetworkManager.ResponseError)?.statusCode, 429)
+            do {
+                _ = try await executor(nodes: [node1, node2], transport: transport).execute(rpc: SendRawTransactionJsonRpc(signedTransaction: Data([1])), parameters: [:])
+                XCTFail("Expected an error")
+            } catch {
+                XCTAssertEqual((error as? NetworkManager.ResponseError)?.statusCode, 429, message)
+            }
+
+            XCTAssertEqual(transport.calls.map(\.node.url), [node1.url], message)
+            XCTAssertEqual(health.ordered([node1, node2]), [node1, node2], message)
         }
-
-        XCTAssertEqual(transport.calls.map(\.node.url), [node1.url, node2.url])
     }
 
-    func testBroadcastTimeoutIsThrownAfterRejectionBehindRateLimit() async {
+    func testBroadcastMovesOnAfterRateLimitWithUnrecognisedBody() async throws {
         let transport = FakeTransport([
-            node1.url: [.failure(Self.rateLimitedRejection)],
-            node2.url: [.failure(URLError(.timedOut))],
-        ])
-
-        do {
-            _ = try await executor(nodes: [node1, node2], transport: transport).execute(rpc: SendRawTransactionJsonRpc(signedTransaction: Data([1])), parameters: [:])
-            XCTFail("Expected an error")
-        } catch {
-            XCTAssertEqual((error as? URLError)?.code, .timedOut)
-        }
-
-        XCTAssertEqual(transport.calls.map(\.node.url), [node1.url, node2.url])
-    }
-
-    func testBroadcastRejectionBehindRateLimitIsDroppedWhenNextNodeSucceeds() async throws {
-        let transport = FakeTransport([
-            node1.url: [.failure(Self.rateLimitedRejection)],
+            node1.url: [.failure(Self.rateLimitedError(code: -32000, message: "something went wrong"))],
             node2.url: [.success(Self.result("0xabcd"))],
         ])
 
@@ -648,9 +636,42 @@ final class RpcFailoverExecutorTests: XCTestCase {
         XCTAssertEqual(transport.calls.map(\.node.url), [node1.url, node2.url])
     }
 
+    func testBroadcastMovesOnAfterRateLimitWithInvalidRequestCode() async throws {
+        let transport = FakeTransport([
+            node1.url: [.failure(Self.rateLimitedError(code: -32600, message: "daily request allowance used up"))],
+            node2.url: [.success(Self.result("0xabcd"))],
+        ])
+
+        let value = try await executor(nodes: [node1, node2], transport: transport).execute(rpc: SendRawTransactionJsonRpc(signedTransaction: Data([1])), parameters: [:])
+
+        XCTAssertEqual(value, Data([0xAB, 0xCD]))
+        XCTAssertEqual(transport.calls.map(\.node.url), [node1.url, node2.url])
+    }
+
+    func testBroadcastMovesOnAfterRateLimitWithAlreadyKnownBody() async throws {
+        let signedTransaction = Data([1, 2, 3])
+        let hash = Crypto.sha3(signedTransaction)
+        let replies = [Self.result("0x" + hash.map { String(format: "%02x", $0) }.joined()), Self.error(code: -32000, message: "already known")]
+
+        for reply in replies {
+            let now = Date()
+            health = RpcNodeHealth(now: { now })
+
+            let transport = FakeTransport([
+                node1.url: [.failure(Self.rateLimitedError(code: -32000, message: "already known"))],
+                node2.url: [.success(reply)],
+            ])
+
+            let value = try await executor(nodes: [node1, node2], transport: transport).execute(rpc: SendRawTransactionJsonRpc(signedTransaction: signedTransaction), parameters: [:])
+
+            XCTAssertEqual(value, hash)
+            XCTAssertEqual(transport.calls.map(\.node.url), [node1.url, node2.url])
+        }
+    }
+
     func testReadIgnoresRejectionBehindRateLimit() async {
         let transport = FakeTransport([
-            node1.url: [.failure(Self.rateLimitedRejection)],
+            node1.url: [.failure(Self.rateLimitedError(code: -32000, message: "insufficient funds for gas * price + value"))],
             node2.url: [.failure(URLError(.cannotConnectToHost))],
         ])
 
@@ -800,8 +821,8 @@ final class RpcFailoverExecutorTests: XCTestCase {
         return rpcError.message
     }
 
-    private static var rateLimitedRejection: Error {
-        NetworkManager.ResponseError(statusCode: 429, json: error(code: -32000, message: "insufficient funds for gas * price + value"), rawData: nil)
+    private static func rateLimitedError(code: Int, message: String) -> Error {
+        NetworkManager.ResponseError(statusCode: 429, json: error(code: code, message: message), rawData: nil)
     }
 
     private static func result(_ value: Any) -> [String: Any] {

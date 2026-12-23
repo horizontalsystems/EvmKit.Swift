@@ -33,15 +33,17 @@ enum RpcErrorClassifier {
         "already exists",
     ]
 
+    private static let invalidRequestCode = -32600
+
     private static let requestErrorCodes: Set<Int> = [
         -32602, // invalid params
-        -32600, // invalid request
+        invalidRequestCode,
         -32700, // parse error
     ]
 
     /// Replies identifying this exact transaction as already in the node's mempool. "nonce too low" is not one of them:
-    /// a broadcast is only re-sent after the earlier node provably did not take it, so that reply means another
-    /// transaction used the nonce.
+    /// a broadcast is only re-sent after a node that did not take it, was rate limited, or gave one of these replies behind a
+    /// 429, so that reply normally means another transaction used the nonce.
     private static let alreadyBroadcastPhrases = [
         "already known",
         "already_exists",
@@ -68,6 +70,13 @@ enum RpcErrorClassifier {
         .clientCertificateRejected,
         .clientCertificateRequired,
         .appTransportSecurityRequiresSecureConnection,
+    ]
+
+    private static let timeoutStatusCodes: Set<Int> = [
+        408, // request timeout
+        504, // gateway timeout
+        522, // Cloudflare: connection to the node timed out
+        524, // Cloudflare: the node did not respond in time
     ]
 
     private static let connectionInterruptedCodes: Set<URLError.Code> = [
@@ -117,8 +126,15 @@ enum RpcErrorClassifier {
 
     /// `NetworkManager.ResponseError` has no public initializer, so the HTTP response rows are reachable for tests through this entry point.
     static func classify(statusCode: Int?, json: Any?, isSafeToResend: Bool = true) -> RpcFailureClass {
-        // The status alone says the node refused the request, whatever error it put in the body.
+        // The status alone says the node refused the request, whatever error it put in the body. The exception is a broadcast
+        // that the body rejects for a reason of its own: it is not offered to other nodes.
         if statusCode == 429 {
+            if !isSafeToResend, let json, case let .error(errorResponse) = JsonRpcResponse.response(jsonObject: json),
+               isRejectionBehindRateLimit(errorResponse.error)
+            {
+                return .requestError
+            }
+
             return .nodeFault(.rateLimited)
         }
 
@@ -177,18 +193,6 @@ enum RpcErrorClassifier {
         return isAlreadyBroadcast(message: message)
     }
 
-    /// Whether a rate-limit status came with a JSON-RPC error that is a known rejection of the request itself, going by the
-    /// body alone. An unrecognised error does not count: next to that status it is more likely about the limit.
-    static func isRejectionBehindRateLimit(_ error: Error) -> Bool {
-        guard let responseError = error as? NetworkManager.ResponseError, responseError.statusCode == 429,
-              let rpcError = rpcError(from: error)
-        else {
-            return false
-        }
-
-        return classify(rpcErrorCode: rpcError.code, message: rpcError.message) == .requestError
-    }
-
     /// Whether the connection was dropped under a running request, as happens around app suspension: the system cancelled
     /// the request or the connection was lost. A cancellation of our own has another shape and does not count.
     /// An interruption after the response headers arrived is not recognised here, because HsToolKit's
@@ -201,15 +205,19 @@ enum RpcErrorClassifier {
         return connectionInterruptedCodes.contains(urlError.code)
     }
 
-    /// Whether the node did not answer within the request's timeout.
+    /// Whether the node did not answer in time: within the request's timeout, or within that of a gateway in front of it.
     static func isTimeout(_ error: Error) -> Bool {
-        urlError(from: error)?.code == .timedOut
+        if let statusCode = (error as? NetworkManager.ResponseError)?.statusCode {
+            return timeoutStatusCodes.contains(statusCode)
+        }
+
+        return urlError(from: error)?.code == .timedOut
     }
 
     /// A one-line text for status output. Leaves out the request URL, which may contain an API key, and the message of a
     /// JSON-RPC error, which is free text chosen by the node.
     static func shortDescription(_ error: Error) -> String {
-        // The status decides here, as in `classify(statusCode:json:isSafeToResend:)`.
+        // The body is not shown: a 429 is reported as a node fault only because of its status.
         if let responseError = error as? NetworkManager.ResponseError, responseError.statusCode == 429 {
             return "HTTP 429"
         }
@@ -232,6 +240,19 @@ enum RpcErrorClassifier {
 
         let nsError = error as NSError
         return "\(nsError.domain) \(nsError.code)"
+    }
+
+    /// Whether the JSON-RPC error next to a rate-limit status rejects the broadcast itself. Not counted are replies that are more
+    /// likely about the limit (an unrecognised error, or the generic "invalid request" code without a known phrase) and
+    /// "already broadcast" replies, after which another node may still accept or confirm the transaction.
+    private static func isRejectionBehindRateLimit(_ error: JsonRpcResponse.RpcError) -> Bool {
+        let message = error.message.lowercased()
+
+        guard classify(rpcErrorCode: error.code, message: error.message) == .requestError, !isAlreadyBroadcast(message: message) else {
+            return false
+        }
+
+        return error.code != invalidRequestCode || requestErrorPhrases.contains { message.contains($0) }
     }
 
     private static func isRequestError(code: Int, message: String) -> Bool {

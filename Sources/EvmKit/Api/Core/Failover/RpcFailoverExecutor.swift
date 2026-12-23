@@ -41,10 +41,6 @@ struct RpcFailoverExecutor {
         var lastError: Error = NodeApiProvider.RequestError.invalidProviderIndex
         // Unrecognised JSON-RPC errors not yet confirmed by another node, in the order they were returned.
         var unconfirmedErrors = [UnrecognizedError]()
-        // The first rejection of a broadcast that came with a rate-limit status. It is thrown only at the end, when the other
-        // attempts were provably undelivered, rate limited or answered that the method is not supported. An ambiguous failure
-        // is thrown as itself: that node may have taken the transaction, which a rejection would hide.
-        var rejection: Error?
         // Nodes that were already sent this request again after an interrupted connection.
         var resentUrls = Set<URL>()
 
@@ -81,8 +77,8 @@ struct RpcFailoverExecutor {
                     throw CancellationError()
                 }
 
-                // A broadcast is only re-sent after the earlier node provably did not take it; a later node replying that the
-                // transaction is already in its mempool means the broadcast went through.
+                // A broadcast is only re-sent after a node that did not take it, was rate limited, or replied "already broadcast"
+                // behind a 429; a later node replying that it already has the transaction means the broadcast went through.
                 if !rpc.isSafeToResend, attempt > 0, RpcErrorClassifier.isAlreadyBroadcast(error),
                    let result = (rpc as? IBroadcastJsonRpc)?.alreadyBroadcastResult as? T
                 {
@@ -115,10 +111,6 @@ struct RpcFailoverExecutor {
                     health.reportFailure(url: node.url, rateLimited: kind == .rateLimited, error: error)
                     RpcFaultRecorder.current?.record(kind: kind, isTimeout: RpcErrorClassifier.isTimeout(error), url: node.url)
 
-                    if !rpc.isSafeToResend, rejection == nil, RpcErrorClassifier.isRejectionBehindRateLimit(error) {
-                        rejection = error
-                    }
-
                     // The node may have processed a request that must not be repeated (e.g. a broadcast transaction).
                     if !rpc.isSafeToResend, kind == .ambiguous {
                         throw error
@@ -141,7 +133,7 @@ struct RpcFailoverExecutor {
             throw first.error
         }
 
-        throw rejection ?? lastError
+        throw lastError
     }
 
     private func send<T>(rpc: JsonRpc<T>, parameters: [String: Any], node: RpcNode, timeout: TimeInterval?) async throws -> T {
