@@ -24,6 +24,11 @@ struct RpcFailoverExecutor {
         self.health = health
     }
 
+    /// The recent health of each node, one line per node in declared order.
+    var nodesStatus: [String] {
+        health.status(nodes)
+    }
+
     func execute<T>(rpc: JsonRpc<T>, parameters: [String: Any]) async throws -> T {
         guard !nodes.isEmpty else {
             throw NodeApiProvider.RequestError.invalidProviderIndex
@@ -36,6 +41,12 @@ struct RpcFailoverExecutor {
         var lastError: Error = NodeApiProvider.RequestError.invalidProviderIndex
         // Unrecognised JSON-RPC errors not yet confirmed by another node, in the order they were returned.
         var unconfirmedErrors = [UnrecognizedError]()
+        // The first rejection of a broadcast that came with a rate-limit status. It is thrown only at the end, when the other
+        // attempts were provably undelivered, rate limited or answered that the method is not supported. An ambiguous failure
+        // is thrown as itself: that node may have taken the transaction, which a rejection would hide.
+        var rejection: Error?
+        // Nodes that were already sent this request again after an interrupted connection.
+        var resentUrls = Set<URL>()
 
         for attempt in 0 ..< attempts {
             let node = order[attempt % order.count]
@@ -43,18 +54,23 @@ struct RpcFailoverExecutor {
             try Task.checkCancellation()
 
             do {
-                let json = try await transport.send(node: node, parameters: parameters, timeout: timeout)
+                let result: T
 
-                guard let rpcResponse = JsonRpcResponse.response(jsonObject: json) else {
-                    throw NodeApiProvider.RequestError.invalidResponse(jsonObject: json)
+                do {
+                    result = try await send(rpc: rpc, parameters: parameters, node: node, timeout: timeout)
+                } catch where rpc.isSafeToResend && !resentUrls.contains(node.url) && RpcErrorClassifier.isConnectionInterrupted(error) {
+                    try Task.checkCancellation()
+
+                    // The connection was dropped, typically by app suspension, which says nothing about the node: it is asked
+                    // once more over a new connection, without a health report and without using up an attempt.
+                    resentUrls.insert(node.url)
+                    result = try await send(rpc: rpc, parameters: parameters, node: node, timeout: timeout)
                 }
-
-                let result = try rpc.parse(response: rpcResponse)
 
                 // Another node answered, so the nodes that returned an unrecognised error were wrong. An answer from a
                 // user-added node is not trusted enough to blame a predefined node.
                 for unconfirmed in unconfirmedErrors where unconfirmed.node.isUserAdded || !node.isUserAdded {
-                    health.reportFailure(url: unconfirmed.node.url, rateLimited: false)
+                    health.reportFailure(url: unconfirmed.node.url, rateLimited: false, error: unconfirmed.error)
                 }
 
                 health.reportSuccess(url: node.url)
@@ -96,7 +112,12 @@ struct RpcFailoverExecutor {
 
                     unconfirmedErrors.append(unrecognized)
                 case let .nodeFault(kind):
-                    health.reportFailure(url: node.url, rateLimited: kind == .rateLimited)
+                    health.reportFailure(url: node.url, rateLimited: kind == .rateLimited, error: error)
+                    RpcFaultRecorder.current?.record(kind: kind, isTimeout: RpcErrorClassifier.isTimeout(error), url: node.url)
+
+                    if !rpc.isSafeToResend, rejection == nil, RpcErrorClassifier.isRejectionBehindRateLimit(error) {
+                        rejection = error
+                    }
 
                     // The node may have processed a request that must not be repeated (e.g. a broadcast transaction).
                     if !rpc.isSafeToResend, kind == .ambiguous {
@@ -120,7 +141,17 @@ struct RpcFailoverExecutor {
             throw first.error
         }
 
-        throw lastError
+        throw rejection ?? lastError
+    }
+
+    private func send<T>(rpc: JsonRpc<T>, parameters: [String: Any], node: RpcNode, timeout: TimeInterval?) async throws -> T {
+        let json = try await transport.send(node: node, parameters: parameters, timeout: timeout)
+
+        guard let rpcResponse = JsonRpcResponse.response(jsonObject: json) else {
+            throw NodeApiProvider.RequestError.invalidResponse(jsonObject: json)
+        }
+
+        return try rpc.parse(response: rpcResponse)
     }
 }
 

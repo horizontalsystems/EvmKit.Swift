@@ -43,17 +43,53 @@ final class RpcNodeHealth {
         }
     }
 
-    func reportFailure(url: URL, rateLimited: Bool) {
+    /// Each failure after an expired cooldown doubles the next one. Failures during a cooldown belong to the same outage, as
+    /// parallel requests and retries report it many times: they only update the last error, except that a rate limit still
+    /// keeps the node back for at least its own base cooldown.
+    func reportFailure(url: URL, rateLimited: Bool, error: Error? = nil) {
         let now = now()
+        let lastError = error.map { RpcErrorClassifier.shortDescription($0) }
 
         queue.sync {
             let key = Self.key(url)
-            let failures = (states[key]?.failures ?? 0) + 1
             let base = rateLimited ? Constants.rateLimitedBaseCooldown : Constants.baseCooldown
+
+            if let state = states[key], state.cooldownUntil > now {
+                let cooldownUntil = rateLimited ? max(state.cooldownUntil, now.addingTimeInterval(base)) : state.cooldownUntil
+                states[key] = NodeState(failures: state.failures, cooldownUntil: cooldownUntil, lastError: lastError, lastFailureAt: now)
+                return
+            }
+
+            let failures = (states[key]?.failures ?? 0) + 1
             let exponent = Double(min(failures - 1, Constants.maxExponent))
             let cooldown = min(base * pow(2, exponent), Constants.maxCooldown)
 
-            states[key] = NodeState(failures: failures, cooldownUntil: now.addingTimeInterval(cooldown))
+            states[key] = NodeState(failures: failures, cooldownUntil: now.addingTimeInterval(cooldown), lastError: lastError, lastFailureAt: now)
+        }
+    }
+
+    /// One line per node, in declared order, for status output.
+    func status(_ nodes: [RpcNode]) -> [String] {
+        let now = now()
+
+        return queue.sync {
+            nodes.map { node in
+                let host = node.url.host ?? "n/a"
+
+                guard let state = states[Self.key(node.url)] else {
+                    return "\(host): ok"
+                }
+
+                let cooldown = Int(max(0, state.cooldownUntil.timeIntervalSince(now)).rounded(.up))
+                var line = "\(host): failures \(state.failures), cooldown \(cooldown)s"
+
+                if let lastError = state.lastError {
+                    let age = Int(max(0, now.timeIntervalSince(state.lastFailureAt)))
+                    line += ", last error \(lastError) (\(age)s ago)"
+                }
+
+                return line
+            }
         }
     }
 
@@ -66,6 +102,8 @@ extension RpcNodeHealth {
     private struct NodeState {
         let failures: Int
         let cooldownUntil: Date
+        let lastError: String?
+        let lastFailureAt: Date
     }
 
     private enum Constants {

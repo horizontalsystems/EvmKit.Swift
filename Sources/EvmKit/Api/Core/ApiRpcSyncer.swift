@@ -166,6 +166,10 @@ extension ApiRpcSyncer: IRpcSyncer {
         "API \(rpcApiProvider.source)"
     }
 
+    public var nodesStatus: [String] {
+        rpcApiProvider.nodesStatus
+    }
+
     public func start() {
         lock.lock()
         _isStarted = true

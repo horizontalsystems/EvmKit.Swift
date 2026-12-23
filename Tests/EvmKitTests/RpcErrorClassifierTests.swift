@@ -19,8 +19,19 @@ final class RpcErrorClassifierTests: XCTestCase {
         XCTAssertEqual(RpcErrorClassifier.classify(AFError.explicitlyCancelled), .cancelled)
     }
 
-    func testCancelledUrlErrorIsCancelled() {
-        XCTAssertEqual(RpcErrorClassifier.classify(AFError.sessionTaskFailed(error: URLError(.cancelled))), .cancelled)
+    func testSystemCancelledUrlErrorIsAmbiguousNodeFault() {
+        XCTAssertEqual(RpcErrorClassifier.classify(AFError.sessionTaskFailed(error: URLError(.cancelled))), .nodeFault(.ambiguous))
+    }
+
+    func testConnectionInterruptedCodes() {
+        for code in [URLError.Code.cancelled, .networkConnectionLost] {
+            XCTAssertTrue(RpcErrorClassifier.isConnectionInterrupted(URLError(code)))
+            XCTAssertTrue(RpcErrorClassifier.isConnectionInterrupted(AFError.sessionTaskFailed(error: URLError(code))))
+        }
+
+        XCTAssertFalse(RpcErrorClassifier.isConnectionInterrupted(URLError(.timedOut)))
+        XCTAssertFalse(RpcErrorClassifier.isConnectionInterrupted(AFError.explicitlyCancelled))
+        XCTAssertFalse(RpcErrorClassifier.isConnectionInterrupted(CancellationError()))
     }
 
     func testNotConnectedToInternetIsDeviceOffline() {
@@ -58,6 +69,11 @@ final class RpcErrorClassifierTests: XCTestCase {
 
     func testStatus429IsRateLimited() {
         XCTAssertEqual(RpcErrorClassifier.classify(statusCode: 429, json: nil), .nodeFault(.rateLimited))
+    }
+
+    func testStatus429WithErrorBodyIsRateLimited() {
+        let json = errorResponseJson(code: -32603, message: "internal error")
+        XCTAssertEqual(RpcErrorClassifier.classify(statusCode: 429, json: json), .nodeFault(.rateLimited))
     }
 
     func testStatus5xxIsAmbiguous() {
@@ -154,6 +170,15 @@ final class RpcErrorClassifierTests: XCTestCase {
         XCTAssertFalse(RpcErrorClassifier.isAlreadyBroadcast(rpcError(code: -32000, message: "nonce too low")))
         XCTAssertFalse(RpcErrorClassifier.isAlreadyBroadcast(rpcError(code: -32000, message: "insufficient funds")))
         XCTAssertFalse(RpcErrorClassifier.isAlreadyBroadcast(URLError(.timedOut)))
+    }
+
+    func testUnknownTransactionIsNotAlreadyBroadcast() {
+        XCTAssertFalse(RpcErrorClassifier.isAlreadyBroadcast(rpcError(code: -32000, message: "unknown transaction type")))
+    }
+
+    func testAlreadyExistsWithNonceIsNotAlreadyBroadcast() {
+        XCTAssertFalse(RpcErrorClassifier.isAlreadyBroadcast(rpcError(code: -32000, message: "Transaction with the same Nonce already exists")))
+        XCTAssertTrue(RpcErrorClassifier.isAlreadyBroadcast(rpcError(code: -32000, message: "transaction already exists")))
     }
 
     func testHeaderNotFoundIsAmbiguous() {

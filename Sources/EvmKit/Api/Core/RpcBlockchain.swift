@@ -4,12 +4,20 @@ import HsExtensions
 import HsToolKit
 
 class RpcBlockchain {
+    static let defaultAccountSyncRetryDelays: [TimeInterval] = [1, 3]
+    /// Leaves room for a repeat after one node of a pool has used up `RpcFailoverExecutor.multiNodeTimeout`.
+    static let defaultAccountSyncRetryTimeLimit: TimeInterval = 20
+
     weak var delegate: IBlockchainDelegate?
 
     private let address: Address
     private let storage: IApiStorage
     private let syncer: IRpcSyncer
     private let transactionBuilder: TransactionBuilder
+    /// Seconds to wait before each repeat of an account sync that failed because of a node; at most as many repeats as delays.
+    private let accountSyncRetryDelays: [TimeInterval]
+    /// Seconds after the start of an account sync from which no repeat is made, see `fetchAccountState` for the exception.
+    private let accountSyncRetryTimeLimit: TimeInterval
     private var logger: Logger?
 
     /// Guards every mutable property below. Never held across an `await` or while calling the delegate.
@@ -29,11 +37,18 @@ class RpcBlockchain {
         queue.sync { _syncState }
     }
 
-    init(address: Address, storage: IApiStorage, syncer: IRpcSyncer, transactionBuilder: TransactionBuilder, logger: Logger? = nil) {
+    init(
+        address: Address, storage: IApiStorage, syncer: IRpcSyncer, transactionBuilder: TransactionBuilder,
+        accountSyncRetryDelays: [TimeInterval] = defaultAccountSyncRetryDelays,
+        accountSyncRetryTimeLimit: TimeInterval = defaultAccountSyncRetryTimeLimit,
+        logger: Logger? = nil
+    ) {
         self.address = address
         self.storage = storage
         self.syncer = syncer
         self.transactionBuilder = transactionBuilder
+        self.accountSyncRetryDelays = accountSyncRetryDelays
+        self.accountSyncRetryTimeLimit = accountSyncRetryTimeLimit
         self.logger = logger
     }
 
@@ -132,14 +147,13 @@ class RpcBlockchain {
 
         let generation = start.generation
 
-        let task = Task { [weak self, syncer, address] in
+        let task = Task { [weak self, syncer, address, accountSyncRetryDelays, accountSyncRetryTimeLimit] in
             let result: Result<AccountState, Error>
 
             do {
-                async let balance = try syncer.fetch(rpc: GetBalanceJsonRpc(address: address, defaultBlockParameter: .latest))
-                async let nonce = try syncer.fetch(rpc: GetTransactionCountJsonRpc(address: address, defaultBlockParameter: .latest))
-
-                result = try await .success(AccountState(balance: balance, nonce: nonce))
+                result = try await .success(Self.fetchAccountState(
+                    address: address, syncer: syncer, retryDelays: accountSyncRetryDelays, retryTimeLimit: accountSyncRetryTimeLimit
+                ))
             } catch {
                 result = .failure(error)
             }
@@ -155,6 +169,69 @@ class RpcBlockchain {
                 task.cancel()
             }
         }
+    }
+
+    /// Repeats the requests after a node fault, waiting for the next of `retryDelays` each time, and throws the last error.
+    /// Other errors are thrown at once: another try would give the same result, or the sync was cancelled.
+    ///
+    /// A repeat that would start `retryTimeLimit` seconds or more after the first request is not made, so slow nodes do not
+    /// hold back the result for long. The first repeat is exempt: `systemUptime` keeps running while the app is suspended with
+    /// the device awake, and that time must not take away the repeat meant for a suspended request. The exemption does not
+    /// apply when a node timed out, as another round would probably wait for it again; then the repeat is made only within
+    /// the limit.
+    private static func fetchAccountState(address: Address, syncer: IRpcSyncer, retryDelays: [TimeInterval], retryTimeLimit: TimeInterval) async throws -> AccountState {
+        let startTime = ProcessInfo.processInfo.systemUptime
+        var retries = 0
+
+        while true {
+            do {
+                async let balance = try fetch(rpc: GetBalanceJsonRpc(address: address, defaultBlockParameter: .latest), syncer: syncer)
+                async let nonce = try fetch(rpc: GetTransactionCountJsonRpc(address: address, defaultBlockParameter: .latest), syncer: syncer)
+
+                return try await AccountState(balance: balance, nonce: nonce)
+            } catch let failure as AccountRequestFailure {
+                guard failure.isRetryable, retries < retryDelays.count else {
+                    throw failure.error
+                }
+
+                let delay = retryDelays[retries]
+                let elapsed = ProcessInfo.processInfo.systemUptime - startTime
+
+                guard (retries == 0 && !failure.isTimeout) || elapsed + delay < retryTimeLimit else {
+                    throw failure.error
+                }
+
+                retries += 1
+                try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            }
+        }
+    }
+
+    /// Throws only `AccountRequestFailure`, which `fetchAccountState` unwraps.
+    private static func fetch<T>(rpc: JsonRpc<T>, syncer: IRpcSyncer) async throws -> T {
+        let recorder = RpcFaultRecorder()
+
+        do {
+            return try await RpcFaultRecorder.$current.withValue(recorder) {
+                try await syncer.fetch(rpc: rpc)
+            }
+        } catch {
+            throw AccountRequestFailure(
+                error: error,
+                isRetryable: isRetryable(error: error, recorder: recorder),
+                isTimeout: recorder.isEmpty ? RpcErrorClassifier.isTimeout(error) : recorder.hasTimeout
+            )
+        }
+    }
+
+    /// Nodes that are all limiting would only be limited again. When another node of the pool failed for a different reason,
+    /// that node is worth another try even if the error thrown is the rate limit of the last one.
+    private static func isRetryable(error: Error, recorder: RpcFaultRecorder) -> Bool {
+        guard case let .nodeFault(kind) = RpcErrorClassifier.classify(error) else {
+            return false
+        }
+
+        return kind != .rateLimited || recorder.hasOtherThanRateLimit
     }
 
     private func cancelSync(stop: Bool) {
@@ -222,6 +299,14 @@ class RpcBlockchain {
     }
 }
 
+extension RpcBlockchain {
+    private struct AccountRequestFailure: Error {
+        let error: Error
+        let isRetryable: Bool
+        let isTimeout: Bool
+    }
+}
+
 extension RpcBlockchain: IRpcSyncerDelegate {
     func didUpdate(state: SyncerState) {
         switch state {
@@ -248,6 +333,10 @@ extension RpcBlockchain: IRpcSyncerDelegate {
 extension RpcBlockchain: IBlockchain, INonceProvider {
     var source: String {
         "RPC \(syncer.source)"
+    }
+
+    var nodesStatus: [String] {
+        syncer.nodesStatus
     }
 
     func start() {
@@ -348,8 +437,16 @@ extension RpcBlockchain {
 }
 
 extension RpcBlockchain {
-    static func instance(address: Address, storage: IApiStorage, syncer: IRpcSyncer, transactionBuilder: TransactionBuilder, logger: Logger? = nil) -> RpcBlockchain {
-        let blockchain = RpcBlockchain(address: address, storage: storage, syncer: syncer, transactionBuilder: transactionBuilder, logger: logger)
+    static func instance(
+        address: Address, storage: IApiStorage, syncer: IRpcSyncer, transactionBuilder: TransactionBuilder,
+        accountSyncRetryDelays: [TimeInterval] = defaultAccountSyncRetryDelays,
+        accountSyncRetryTimeLimit: TimeInterval = defaultAccountSyncRetryTimeLimit,
+        logger: Logger? = nil
+    ) -> RpcBlockchain {
+        let blockchain = RpcBlockchain(
+            address: address, storage: storage, syncer: syncer, transactionBuilder: transactionBuilder,
+            accountSyncRetryDelays: accountSyncRetryDelays, accountSyncRetryTimeLimit: accountSyncRetryTimeLimit, logger: logger
+        )
         syncer.delegate = blockchain
         return blockchain
     }

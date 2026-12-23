@@ -46,6 +46,10 @@ extension NodeApiProvider: IRpcApiProvider {
         nodes.compactMap(\.url.host).joined(separator: ", ")
     }
 
+    public var nodesStatus: [String] {
+        executor.nodesStatus
+    }
+
     public func fetch<T>(rpc: JsonRpc<T>) async throws -> T {
         try await executor.execute(rpc: rpc, parameters: rpc.parameters(id: nextRpcId()))
     }

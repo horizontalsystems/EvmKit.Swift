@@ -284,6 +284,7 @@ public extension Kit {
             ("Last Block Height", "\(state.lastBlockHeight.map { "\($0)" } ?? "N/A")"),
             ("Sync State", blockchain.syncState.description),
             ("Blockchain Source", blockchain.source),
+            ("Nodes", blockchain.nodesStatus),
             ("Transactions Source", "Infura.io, Etherscan.io"),
         ]
     }

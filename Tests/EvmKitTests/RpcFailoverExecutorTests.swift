@@ -1,3 +1,4 @@
+import Alamofire
 @testable import EvmKit
 import Foundation
 import HsCryptoKit
@@ -461,6 +462,41 @@ final class RpcFailoverExecutorTests: XCTestCase {
         XCTAssertEqual(transport.calls.map(\.node.url), [node1.url, node2.url])
     }
 
+    func testFaultRecorderTellsMixedFaultsFromRateLimits() async {
+        let rateLimit = Self.error(code: 429, message: "Too Many Requests")
+        let cases: [(first: Result<Any, Error>, isMixed: Bool)] = [
+            (first: .failure(URLError(.timedOut)), isMixed: true),
+            (first: .success(rateLimit), isMixed: false),
+        ]
+
+        for (first, isMixed) in cases {
+            let now = Date()
+            health = RpcNodeHealth(now: { now })
+
+            let recorder = RpcFaultRecorder()
+            let transport = FakeTransport([node1.url: [first], node2.url: [.success(rateLimit)]])
+            let executor = executor(nodes: [node1, node2], transport: transport)
+
+            do {
+                _ = try await RpcFaultRecorder.$current.withValue(recorder) {
+                    try await executor.execute(rpc: blockNumberRpc(), parameters: [:])
+                }
+                XCTFail("Expected an error")
+            } catch {
+                XCTAssertEqual(rpcErrorMessage(error), "Too Many Requests")
+            }
+
+            XCTAssertEqual(recorder.hasOtherThanRateLimit, isMixed)
+            // The other fault of the mixed case is a timeout.
+            XCTAssertEqual(recorder.hasTimeout, isMixed)
+
+            // A later rate limit of the same node replaces its fault, but the timeout is remembered.
+            recorder.record(kind: .rateLimited, isTimeout: false, url: node1.url)
+            XCTAssertFalse(recorder.hasOtherThanRateLimit)
+            XCTAssertEqual(recorder.hasTimeout, isMixed)
+        }
+    }
+
     func testMultiNodeUsesShortTimeout() async throws {
         let transport = FakeTransport([
             node1.url: [.success(Self.result("0x1"))],
@@ -568,9 +604,158 @@ final class RpcFailoverExecutorTests: XCTestCase {
         XCTAssertEqual(transport.calls.map(\.node.url), [node1.url])
     }
 
+    func testBroadcastRejectionBehindRateLimitIsThrownWhenNextNodeFails() async {
+        let transport = FakeTransport([
+            node1.url: [.failure(Self.rateLimitedRejection)],
+            node2.url: [.failure(URLError(.cannotConnectToHost))],
+        ])
+
+        do {
+            _ = try await executor(nodes: [node1, node2], transport: transport).execute(rpc: SendRawTransactionJsonRpc(signedTransaction: Data([1])), parameters: [:])
+            XCTFail("Expected an error")
+        } catch {
+            XCTAssertEqual((error as? NetworkManager.ResponseError)?.statusCode, 429)
+        }
+
+        XCTAssertEqual(transport.calls.map(\.node.url), [node1.url, node2.url])
+    }
+
+    func testBroadcastTimeoutIsThrownAfterRejectionBehindRateLimit() async {
+        let transport = FakeTransport([
+            node1.url: [.failure(Self.rateLimitedRejection)],
+            node2.url: [.failure(URLError(.timedOut))],
+        ])
+
+        do {
+            _ = try await executor(nodes: [node1, node2], transport: transport).execute(rpc: SendRawTransactionJsonRpc(signedTransaction: Data([1])), parameters: [:])
+            XCTFail("Expected an error")
+        } catch {
+            XCTAssertEqual((error as? URLError)?.code, .timedOut)
+        }
+
+        XCTAssertEqual(transport.calls.map(\.node.url), [node1.url, node2.url])
+    }
+
+    func testBroadcastRejectionBehindRateLimitIsDroppedWhenNextNodeSucceeds() async throws {
+        let transport = FakeTransport([
+            node1.url: [.failure(Self.rateLimitedRejection)],
+            node2.url: [.success(Self.result("0xabcd"))],
+        ])
+
+        let value = try await executor(nodes: [node1, node2], transport: transport).execute(rpc: SendRawTransactionJsonRpc(signedTransaction: Data([1])), parameters: [:])
+
+        XCTAssertEqual(value, Data([0xAB, 0xCD]))
+        XCTAssertEqual(transport.calls.map(\.node.url), [node1.url, node2.url])
+    }
+
+    func testReadIgnoresRejectionBehindRateLimit() async {
+        let transport = FakeTransport([
+            node1.url: [.failure(Self.rateLimitedRejection)],
+            node2.url: [.failure(URLError(.cannotConnectToHost))],
+        ])
+
+        do {
+            _ = try await executor(nodes: [node1, node2], transport: transport).execute(rpc: blockNumberRpc(), parameters: [:])
+            XCTFail("Expected an error")
+        } catch {
+            XCTAssertEqual((error as? URLError)?.code, .cannotConnectToHost)
+        }
+
+        XCTAssertEqual(transport.calls.map(\.node.url), [node1.url, node2.url])
+    }
+
     func testSafeRequestMovesOnAfterClientErrorWithoutBody() async throws {
         let transport = FakeTransport([
             node1.url: [.failure(NetworkManager.ResponseError(statusCode: 403, json: nil, rawData: nil))],
+            node2.url: [.success(Self.result("0x10"))],
+        ])
+
+        let value = try await executor(nodes: [node1, node2], transport: transport).execute(rpc: blockNumberRpc(), parameters: [:])
+
+        XCTAssertEqual(value, 16)
+        XCTAssertEqual(transport.calls.map(\.node.url), [node1.url, node2.url])
+    }
+
+    func testSystemCancelledRequestIsResentToSameNodeOnce() async throws {
+        let transport = FakeTransport([
+            node1.url: [.failure(AFError.sessionTaskFailed(error: URLError(.cancelled))), .success(Self.result("0x10"))],
+        ])
+
+        let value = try await executor(nodes: [node1], transport: transport).execute(rpc: blockNumberRpc(), parameters: [:])
+
+        XCTAssertEqual(value, 16)
+        XCTAssertEqual(transport.calls.map(\.node.url), [node1.url, node1.url])
+        XCTAssertEqual(health.ordered([node1, node2]), [node1, node2])
+    }
+
+    func testConnectionLostIsResentToSameNodeOnce() async throws {
+        let transport = FakeTransport([
+            node1.url: [.failure(AFError.sessionTaskFailed(error: URLError(.networkConnectionLost))), .success(Self.result("0x10"))],
+        ])
+
+        let value = try await executor(nodes: [node1], transport: transport).execute(rpc: blockNumberRpc(), parameters: [:])
+
+        XCTAssertEqual(value, 16)
+        XCTAssertEqual(transport.calls.map(\.node.url), [node1.url, node1.url])
+        XCTAssertEqual(health.ordered([node1, node2]), [node1, node2])
+    }
+
+    func testInterruptedTwiceMovesToNextNode() async throws {
+        let transport = FakeTransport([
+            node1.url: [.failure(AFError.sessionTaskFailed(error: URLError(.cancelled)))],
+            node2.url: [.success(Self.result("0x10"))],
+        ])
+
+        let value = try await executor(nodes: [node1, node2], transport: transport).execute(rpc: blockNumberRpc(), parameters: [:])
+
+        XCTAssertEqual(value, 16)
+        XCTAssertEqual(transport.calls.map(\.node.url), [node1.url, node1.url, node2.url])
+        XCTAssertEqual(health.status([node1, node2]), [
+            "node1.example: failures 1, cooldown 30s, last error URLError -999 (0s ago)",
+            "node2.example: ok",
+        ])
+    }
+
+    func testInterruptedBroadcastIsNotResent() async {
+        for code in [URLError.Code.cancelled, .networkConnectionLost] {
+            let now = Date()
+            health = RpcNodeHealth(now: { now })
+
+            let transport = FakeTransport([
+                node1.url: [.failure(URLError(code)), .success(Self.result("0xabcd"))],
+                node2.url: [.success(Self.result("0xabcd"))],
+            ])
+
+            do {
+                _ = try await executor(nodes: [node1, node2], transport: transport).execute(rpc: SendRawTransactionJsonRpc(signedTransaction: Data([1])), parameters: [:])
+                XCTFail("Expected an error")
+            } catch {
+                XCTAssertEqual((error as? URLError)?.code, code)
+            }
+
+            XCTAssertEqual(transport.calls.map(\.node.url), [node1.url])
+        }
+    }
+
+    func testSingleNodeResendKeepsAttemptBudget() async {
+        let transport = FakeTransport([
+            node1.url: [.failure(URLError(.cancelled))],
+        ])
+
+        do {
+            _ = try await executor(nodes: [node1], transport: transport).execute(rpc: blockNumberRpc(), parameters: [:])
+            XCTFail("Expected an error")
+        } catch {
+            XCTAssertEqual((error as? URLError)?.code, .cancelled)
+        }
+
+        // Only the first attempt is followed by a re-send.
+        XCTAssertEqual(transport.calls.count, RpcFailoverExecutor.singleNodeAttempts + 1)
+    }
+
+    func testTimeoutIsNotResentToSameNode() async throws {
+        let transport = FakeTransport([
+            node1.url: [.failure(URLError(.timedOut))],
             node2.url: [.success(Self.result("0x10"))],
         ])
 
@@ -615,6 +800,10 @@ final class RpcFailoverExecutorTests: XCTestCase {
         return rpcError.message
     }
 
+    private static var rateLimitedRejection: Error {
+        NetworkManager.ResponseError(statusCode: 429, json: error(code: -32000, message: "insufficient funds for gas * price + value"), rawData: nil)
+    }
+
     private static func result(_ value: Any) -> [String: Any] {
         ["jsonrpc": "2.0", "id": 1, "result": value]
     }
@@ -624,7 +813,7 @@ final class RpcFailoverExecutorTests: XCTestCase {
     }
 }
 
-private final class FakeTransport: IRpcTransport {
+final class FakeTransport: IRpcTransport {
     struct Call {
         let node: RpcNode
         let timeout: TimeInterval?

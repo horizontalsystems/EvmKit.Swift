@@ -3,7 +3,15 @@ import HsToolKit
 
 public protocol IRpcApiProvider: AnyObject {
     var source: String { get }
+    /// The recent health of each node, one line per node, for status output.
+    var nodesStatus: [String] { get }
     func fetch<T>(rpc: JsonRpc<T>) async throws -> T
+}
+
+public extension IRpcApiProvider {
+    var nodesStatus: [String] {
+        []
+    }
 }
 
 protocol IApiStorage {
@@ -18,12 +26,20 @@ public protocol IRpcSyncer: AnyObject {
     var delegate: IRpcSyncerDelegate? { get set }
 
     var source: String { get }
+    /// The recent health of each node, one line per node, for status output.
+    var nodesStatus: [String] { get }
     var state: SyncerState { get }
 
     func start()
     func stop()
 
     func fetch<T>(rpc: JsonRpc<T>) async throws -> T
+}
+
+public extension IRpcSyncer {
+    var nodesStatus: [String] {
+        []
+    }
 }
 
 public protocol IRpcSyncerDelegate: AnyObject {

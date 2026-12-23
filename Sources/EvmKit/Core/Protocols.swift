@@ -5,6 +5,7 @@ protocol IBlockchain {
     var delegate: IBlockchainDelegate? { get set }
 
     var source: String { get }
+    var nodesStatus: [String] { get }
     func start()
     func stop()
     func refresh()

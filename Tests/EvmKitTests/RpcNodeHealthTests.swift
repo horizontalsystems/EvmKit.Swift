@@ -47,6 +47,7 @@ final class RpcNodeHealthTests: XCTestCase {
 
     func testCooldownDoublesOnConsecutiveFailures() {
         health.reportFailure(url: node1.url, rateLimited: false)
+        advance(31)
         health.reportFailure(url: node1.url, rateLimited: false)
 
         advance(59)
@@ -58,6 +59,7 @@ final class RpcNodeHealthTests: XCTestCase {
 
     func testCooldownIsCappedAt600Seconds() {
         for _ in 0 ..< 20 {
+            advance(601)
             health.reportFailure(url: node1.url, rateLimited: false)
         }
 
@@ -78,8 +80,22 @@ final class RpcNodeHealthTests: XCTestCase {
         XCTAssertEqual(health.ordered([node1, node2]), [node1, node2])
     }
 
+    func testFailuresDuringCooldownDoNotEscalate() {
+        health.reportFailure(url: node1.url, rateLimited: false)
+        advance(5)
+        health.reportFailure(url: node1.url, rateLimited: false)
+
+        XCTAssertEqual(health.status([node1]), ["node1.example: failures 1, cooldown 25s"])
+
+        advance(26)
+        health.reportFailure(url: node1.url, rateLimited: false)
+
+        XCTAssertEqual(health.status([node1]), ["node1.example: failures 2, cooldown 60s"])
+    }
+
     func testSuccessClearsFailureCount() {
         health.reportFailure(url: node1.url, rateLimited: false)
+        advance(31)
         health.reportFailure(url: node1.url, rateLimited: false)
         health.reportSuccess(url: node1.url)
 
@@ -119,6 +135,20 @@ final class RpcNodeHealthTests: XCTestCase {
         XCTAssertEqual(RpcNode.normalizedKey(url: mixedCase), "https://host.example:8545/Path?Key=V")
         XCTAssertEqual(RpcNode.normalizedKey(url: rootWithSlash), RpcNode.normalizedKey(url: root))
         XCTAssertNotEqual(RpcNode.normalizedKey(url: lowerPath), RpcNode.normalizedKey(url: upperPath))
+    }
+
+    func testStatusListsNodesInDeclaredOrderWithLastError() {
+        health.reportFailure(url: node1.url, rateLimited: false, error: URLError(.timedOut))
+        advance(31)
+        health.reportFailure(url: node1.url, rateLimited: false, error: URLError(.networkConnectionLost))
+        health.reportFailure(url: node3.url, rateLimited: true)
+        advance(10)
+
+        XCTAssertEqual(health.status([node1, node2, node3]), [
+            "node1.example: failures 2, cooldown 50s, last error URLError -1005 (10s ago)",
+            "node2.example: ok",
+            "node3.example: failures 1, cooldown 50s",
+        ])
     }
 
     func testAllCoolingNodesAreOrderedBySoonestExpiry() {
