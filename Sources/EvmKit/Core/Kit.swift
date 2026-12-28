@@ -399,14 +399,15 @@ extension Kit {
 }
 
 public extension Kit {
+    @available(*, deprecated, message: "Use ExternalSigner.signed(message:isLegacy:), so that the kit does not receive the private key.")
     static func sign(message: Data, privateKey: Data, isLegacy: Bool = false) throws -> Data {
-        let ethSigner = EthSigner(privateKey: privateKey)
-        return try ethSigner.sign(message: message, isLegacy: isLegacy)
+        try PrivateKeySigner(privateKey: privateKey).signSync(digest: EthSigner.digest(message: message, isLegacy: isLegacy))
     }
 
+    @available(*, deprecated, message: "Use ExternalSigner.signed(message:isLegacy:), so that the kit does not receive the seed.")
     static func sign(message: Data, seed: Data, isLegacy: Bool = false) throws -> Data {
         let privateKey = try Signer.privateKey(seed: seed, chain: .ethereum)
-        return try sign(message: message, privateKey: privateKey, isLegacy: isLegacy)
+        return try PrivateKeySigner(privateKey: privateKey).signSync(digest: EthSigner.digest(message: message, isLegacy: isLegacy))
     }
 
     static func call(networkManager: NetworkManager, rpcSource: RpcSource, contractAddress: Address, data: Data, defaultBlockParameter: DefaultBlockParameter = .latest) async throws -> Data {

@@ -4,11 +4,9 @@ import HsCryptoKit
 
 class TransactionSigner {
     private let chainId: Int
-    private let privateKey: Data
 
-    init(chain: Chain, privateKey: Data) {
+    init(chain: Chain) {
         chainId = chain.id
-        self.privateKey = privateKey
     }
 
     private func validate(rawTransaction: RawTransaction) throws {
@@ -28,24 +26,19 @@ class TransactionSigner {
         }
     }
 
-    private func sign(hash: Data) throws -> Data {
-        try Signer.validate(privateKey: privateKey)
-
-        return try Crypto.ellipticSign(hash, privateKey: privateKey)
-    }
-
-    func sign(rawTransaction: RawTransaction) throws -> Data {
+    /// The hash that is signed for the transaction.
+    func digest(rawTransaction: RawTransaction) throws -> Data {
         try validate(rawTransaction: rawTransaction)
 
         switch rawTransaction.gasPrice {
         case let .legacy(legacyGasPrice):
-            return try signEip155(rawTransaction: rawTransaction, legacyGasPrice: legacyGasPrice)
+            return digestEip155(rawTransaction: rawTransaction, legacyGasPrice: legacyGasPrice)
         case let .eip1559(maxFeePerGas, maxPriorityFeePerGas):
-            return try signEip1559(rawTransaction: rawTransaction, maxFeePerGas: maxFeePerGas, maxPriorityFeePerGas: maxPriorityFeePerGas)
+            return digestEip1559(rawTransaction: rawTransaction, maxFeePerGas: maxFeePerGas, maxPriorityFeePerGas: maxPriorityFeePerGas)
         }
     }
 
-    func signEip155(rawTransaction: RawTransaction, legacyGasPrice: Int) throws -> Data {
+    private func digestEip155(rawTransaction: RawTransaction, legacyGasPrice: Int) -> Data {
         var toEncode: [Any] = [
             rawTransaction.nonce,
             legacyGasPrice,
@@ -60,12 +53,10 @@ class TransactionSigner {
         }
 
         let encodedData = RLP.encode(toEncode)
-        let rawTransactionHash = Crypto.sha3(encodedData)
-
-        return try sign(hash: rawTransactionHash)
+        return Crypto.sha3(encodedData)
     }
 
-    func signEip1559(rawTransaction: RawTransaction, maxFeePerGas: Int, maxPriorityFeePerGas: Int) throws -> Data {
+    private func digestEip1559(rawTransaction: RawTransaction, maxFeePerGas: Int, maxPriorityFeePerGas: Int) -> Data {
         let toEncode: [Any] = [
             chainId,
             rawTransaction.nonce,
@@ -79,13 +70,16 @@ class TransactionSigner {
         ]
 
         let encodedData = RLP.encode(toEncode)
-        let rawTransactionHash = Crypto.sha3(Data([0x02]) + encodedData)
-
-        return try sign(hash: rawTransactionHash)
+        return Crypto.sha3(Data([0x02]) + encodedData)
     }
 
-    func signature(rawTransaction: RawTransaction) throws -> Signature {
-        let signatureData: Data = try sign(rawTransaction: rawTransaction)
+    /// The signature of the transaction from the 65 bytes a signer returned for its digest.
+    func signature(rawTransaction: RawTransaction, signatureData: Data) throws -> Signature {
+        let signatureData = Data(signatureData)
+
+        guard signatureData.count == 65 else {
+            throw ExternalSigner.SignError.invalidSignatureLength
+        }
 
         switch rawTransaction.gasPrice {
         case .legacy:
@@ -95,7 +89,7 @@ class TransactionSigner {
         }
     }
 
-    func signatureLegacy(from data: Data) throws -> Signature {
+    private func signatureLegacy(from data: Data) throws -> Signature {
         try Signature(
             v: legacyV(recoveryId: Int(data[64])),
             r: BigUInt(data[..<32].hs.hex, radix: 16)!,
@@ -119,7 +113,7 @@ class TransactionSigner {
         return v
     }
 
-    func signatureEip1559(from data: Data) -> Signature {
+    private func signatureEip1559(from data: Data) -> Signature {
         Signature(
             v: Int(data[64]),
             r: BigUInt(data[..<32].hs.hex, radix: 16)!,

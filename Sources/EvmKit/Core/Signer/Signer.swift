@@ -7,46 +7,48 @@ import HsToolKit
 public class Signer {
     private let transactionBuilder: TransactionBuilder
     private let transactionSigner: TransactionSigner
-    private let ethSigner: EthSigner
+    private let signer: PrivateKeySigner
 
-    init(transactionBuilder: TransactionBuilder, transactionSigner: TransactionSigner, ethSigner: EthSigner) {
+    init(transactionBuilder: TransactionBuilder, transactionSigner: TransactionSigner, signer: PrivateKeySigner) {
         self.transactionBuilder = transactionBuilder
         self.transactionSigner = transactionSigner
-        self.ethSigner = ethSigner
+        self.signer = signer
     }
 
     public func signature(rawTransaction: RawTransaction) throws -> Signature {
-        try transactionSigner.signature(rawTransaction: rawTransaction)
+        let digest = try transactionSigner.digest(rawTransaction: rawTransaction)
+        return try transactionSigner.signature(rawTransaction: rawTransaction, signatureData: signer.signSync(digest: digest))
     }
 
     public func signedTransaction(address: Address, value: BigUInt, transactionInput: Data = Data(), gasPrice: GasPrice, gasLimit: Int, nonce: Int) throws -> Data {
         let rawTransaction = RawTransaction(gasPrice: gasPrice, gasLimit: gasLimit, to: address, value: value, data: transactionInput, nonce: nonce)
-        let signature = try transactionSigner.signature(rawTransaction: rawTransaction)
+        let signature = try signature(rawTransaction: rawTransaction)
         return transactionBuilder.encode(rawTransaction: rawTransaction, signature: signature)
     }
 
     public func signed(message: Data, isLegacy: Bool = false) throws -> Data {
-        try ethSigner.sign(message: message, isLegacy: isLegacy)
+        try signer.signSync(digest: EthSigner.digest(message: message, isLegacy: isLegacy))
     }
 
     public func sign(eip712TypedData: EIP712TypedData) throws -> Data {
-        try ethSigner.sign(eip712TypedData: eip712TypedData)
+        try signer.signSync(digest: EthSigner.digest(eip712TypedData: eip712TypedData))
     }
 }
 
 public extension Signer {
+    @available(*, deprecated, message: "Use ExternalSigner with an ISigner, so that the kit does not receive the seed.")
     static func instance(seed: Data, chain: Chain) throws -> Signer {
         try instance(privateKey: privateKey(seed: seed, chain: chain), chain: chain)
     }
 
+    @available(*, deprecated, message: "Use ExternalSigner with an ISigner, so that the kit does not receive the private key.")
     static func instance(privateKey: Data, chain: Chain) throws -> Signer {
         let address = try address(privateKey: privateKey)
 
-        let transactionSigner = TransactionSigner(chain: chain, privateKey: privateKey)
+        let transactionSigner = TransactionSigner(chain: chain)
         let transactionBuilder = TransactionBuilder(chain: chain, address: address)
-        let ethSigner = EthSigner(privateKey: privateKey)
 
-        return Signer(transactionBuilder: transactionBuilder, transactionSigner: transactionSigner, ethSigner: ethSigner)
+        return Signer(transactionBuilder: transactionBuilder, transactionSigner: transactionSigner, signer: PrivateKeySigner(privateKey: privateKey))
     }
 
     static func address(seed: Data, chain: Chain) throws -> Address {
@@ -59,6 +61,11 @@ public extension Signer {
 
         let publicKey = Data(Crypto.publicKey(privateKey: privateKey, compressed: false).dropFirst())
         return Address(raw: Data(Crypto.sha3(publicKey).suffix(20)))
+    }
+
+    /// The address of a public key: compressed (33 bytes) or uncompressed (65 bytes).
+    static func address(publicKey: Data) throws -> Address {
+        try PublicKey(data: publicKey).address
     }
 
     static func privateKey(string: String) throws -> Data {

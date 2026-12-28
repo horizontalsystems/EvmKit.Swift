@@ -1,6 +1,6 @@
 import Foundation
 
-public struct Chain {
+public struct Chain: Sendable {
     public let id: Int
     public let coinType: UInt32
     public let gasLimit: Int

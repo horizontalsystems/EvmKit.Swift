@@ -3,6 +3,7 @@ import BigInt
 import Foundation
 import XCTest
 
+@available(*, deprecated)
 final class InputHardeningTests: XCTestCase {
     private let privateKey = Data(repeating: 1, count: 32)
     private let address = Address(raw: Data(repeating: 0x11, count: 20))
@@ -57,8 +58,8 @@ final class InputHardeningTests: XCTestCase {
             assertSignError(.invalidPrivateKey) { _ = try Signer.privateKey(string: hex) }
             assertSignError(.invalidPrivateKey) { _ = try Signer.address(privateKey: key) }
             assertSignError(.invalidPrivateKey) { _ = try Signer.instance(privateKey: key, chain: .ethereum) }
-            assertSignError(.invalidPrivateKey) { _ = try EthSigner(privateKey: key).sign(message: Data([1])) }
-            assertSignError(.invalidPrivateKey) { _ = try TransactionSigner(chain: .ethereum, privateKey: key).signature(rawTransaction: rawTransaction()) }
+            assertSignError(.invalidPrivateKey) { _ = try PrivateKeySigner(privateKey: key).signSync(digest: Data(repeating: 1, count: 32)) }
+            assertSignError(.invalidPrivateKey) { _ = try Kit.sign(message: Data([1]), privateKey: key) }
         }
 
         for count in [0, 31, 33] {
@@ -86,15 +87,15 @@ final class InputHardeningTests: XCTestCase {
     }
 
     func testLegacyMessageLength() throws {
-        let ethSigner = EthSigner(privateKey: privateKey)
+        let signer = try Signer.instance(privateKey: privateKey, chain: .ethereum)
 
-        assertSignError(.invalidMessageLength) { _ = try ethSigner.sign(message: Data(repeating: 1, count: 5), isLegacy: true) }
-        XCTAssertEqual(try ethSigner.sign(message: Data(repeating: 1, count: 32), isLegacy: true).count, 65)
-        XCTAssertEqual(try ethSigner.sign(message: Data(repeating: 1, count: 5)).count, 65)
+        assertSignError(.invalidMessageLength) { _ = try signer.signed(message: Data(repeating: 1, count: 5), isLegacy: true) }
+        XCTAssertEqual(try signer.signed(message: Data(repeating: 1, count: 32), isLegacy: true).count, 65)
+        XCTAssertEqual(try signer.signed(message: Data(repeating: 1, count: 5)).count, 65)
     }
 
     func testNegativeTransactionFieldsThrow() throws {
-        let signer = TransactionSigner(chain: .ethereum, privateKey: privateKey)
+        let signer = try Signer.instance(privateKey: privateKey, chain: .ethereum)
 
         assertSignError(.invalidRawTransaction) { _ = try signer.signature(rawTransaction: rawTransaction(nonce: -1)) }
         assertSignError(.invalidRawTransaction) { _ = try signer.signature(rawTransaction: rawTransaction(gasLimit: -1)) }

@@ -3,7 +3,7 @@ import GRDB
 import HsCryptoKit
 import HsExtensions
 
-public struct Address {
+public struct Address: Sendable {
     public let raw: Data
 
     public init(raw: Data) {

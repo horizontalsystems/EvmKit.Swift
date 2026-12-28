@@ -100,6 +100,26 @@ guard let seed = Mnemonic.seed(mnemonic: words) else {
 let signer = try Signer.instance(seed: seed, chain: .ethereum)
 ```
 
+`Signer.instance(seed:chain:)` and `Signer.instance(privateKey:chain:)` are deprecated. To keep the seed and the private key out of the kit, implement `ISigner` and sign through `ExternalSigner`:
+
+```swift
+struct MySigner: ISigner {
+    let publicKey: Data // compressed (33 bytes) or uncompressed (65 bytes)
+
+    func sign(digest: Data) async throws -> Data {
+        // Sign the 32-byte digest with the key you hold: r (32), s (32, low), recovery id (0 or 1)
+    }
+}
+
+let signer = try ExternalSigner(chain: .ethereum, signer: MySigner(publicKey: publicKey))
+let address = signer.address
+
+let signature = try await signer.signature(rawTransaction: rawTransaction)
+let messageSignature = try await signer.signed(message: message)
+let typedDataSignature = try await signer.sign(eip712TypedData: typedData)
+```
+
+`ExternalSigner` hashes and encodes in the kit, gives only the digest to `ISigner`, and throws when the returned signature is not a signature of that digest by `publicKey`.
 
 Now you can use it to sign an Ethereum transaction:
 
